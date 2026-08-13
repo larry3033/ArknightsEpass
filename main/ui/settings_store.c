@@ -106,9 +106,11 @@ bool settings_load_friend_enabled(bool default_val)
     return load_i32("friend_enabled", (int32_t)default_val) != 0;
 }
 
-void settings_save_brightness(int idx)
+void settings_save_brightness_pct(int pct)
 {
-    save_i32("brightness", (int32_t)idx);
+    if (pct < 1) pct = 1;
+    if (pct > 100) pct = 100;
+    save_i32("bl_pct", (int32_t)pct);
 }
 
 void settings_save_dbg_perf(bool on)
@@ -126,11 +128,25 @@ void settings_save_dbg_mem(bool on)
     save_i32("dbg_mem", (int32_t)on);
 }
 
-int settings_load_brightness(int default_val)
+int settings_load_brightness_pct(int default_pct)
 {
-    int v = (int)load_i32("brightness", (int32_t)default_val);
-    if (v < 0 || v >= 4) v = default_val;  /* 0..3 valid for brightness levels */
-    return v;
+    if (default_pct < 1 || default_pct > 100) default_pct = 100;
+    if (!s_ready) return default_pct;
+
+    /* 新格式：直接存 1-100 百分比 */
+    int32_t val = 0;
+    esp_err_t err = nvs_get_i32(s_handle, "bl_pct", &val);
+    if (err == ESP_OK && val >= 1 && val <= 100) return (int)val;
+
+    /* 兼容旧版固件：亮度曾存 0..3 档位索引 → 换算成百分比并写入新 key */
+    static const int32_t s_legacy_pct[] = { 25, 50, 75, 100 };
+    err = nvs_get_i32(s_handle, "brightness", &val);
+    if (err == ESP_OK && val >= 0 && val < 4) {
+        int pct = (int)s_legacy_pct[val];
+        settings_save_brightness_pct(pct);
+        return pct;
+    }
+    return default_pct;
 }
 
 bool settings_load_dbg_perf(bool default_val)

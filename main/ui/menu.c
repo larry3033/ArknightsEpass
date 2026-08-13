@@ -302,7 +302,7 @@ static void build_sub_placeholder(int id, const char *title)
 /* ---- 设置子页面：亮度 / 存储空间 / 调试开关 ---- */
 
 typedef enum {
-    SET_TYPE_CYCLE,      /* 循环切换数值（如亮度 25/50/75/100） */
+    SET_TYPE_BRIGHTNESS, /* 打开调光子页（UP/DOWN 连续调 1-100%） */
     SET_TYPE_ACTION,     /* 按 ENTER 触发动作（如刷新存储空间） */
     SET_TYPE_TOGGLE,     /* 开关 */
 } settings_item_type_t;
@@ -310,18 +310,12 @@ typedef enum {
 typedef struct {
     const char        *label;
     settings_item_type_t type;
-    union {
-        player_dbg_item_t  dbg_item;    /* SET_TYPE_TOGGLE */
-        uint8_t            cycle_idx;   /* SET_TYPE_CYCLE: current index into cycle_values */
-    };
+    player_dbg_item_t dbg_item;    /* SET_TYPE_TOGGLE */
 } settings_item_def_t;
 
-static const uint8_t s_brightness_levels[] = { 25, 50, 75, 100 };
-#define BRIGHTNESS_LEVEL_COUNT (sizeof(s_brightness_levels) / sizeof(s_brightness_levels[0]))
-
 static settings_item_def_t s_settings_defs[] = {
-    { "亮度",        SET_TYPE_CYCLE,   .cycle_idx = 3 },          /* index 3 = 100% */
-    { "存储空间",    SET_TYPE_ACTION,  .cycle_idx = 0 },
+    { "亮度",        SET_TYPE_BRIGHTNESS, .dbg_item = 0 },
+    { "存储空间",    SET_TYPE_ACTION,     .dbg_item = 0 },
     { "启动信息监控", SET_TYPE_TOGGLE, .dbg_item = PLAYER_DBG_PERF_MONITOR },
     { "显示动画名",  SET_TYPE_TOGGLE, .dbg_item = PLAYER_DBG_ANIM_NAME },
     { "显示内存占用", SET_TYPE_TOGGLE, .dbg_item = PLAYER_DBG_MEMORY },
@@ -331,6 +325,13 @@ static settings_item_def_t s_settings_defs[] = {
 static lv_obj_t *s_settings_items[SETTINGS_ITEM_COUNT];
 static lv_obj_t *s_storage_panel = NULL;   /* 存储空间子页面 */
 static lv_obj_t *s_storage_labels[3];      /* SD总量/可用, Flash分区 */
+
+/* ---- 调光子页面状态 ---- */
+static uint8_t    s_brightness_pct = 100;      /* 当前亮度 1-100 */
+static lv_obj_t  *s_brightness_panel = NULL;   /* 调光面板 */
+static lv_obj_t  *s_brightness_catcher = NULL; /* 面板按键捕获 */
+static lv_obj_t  *s_brightness_pct_label = NULL;
+static lv_obj_t  *s_brightness_bar = NULL;
 
 static void settings_update_label(lv_obj_t *item)
 {
@@ -349,9 +350,9 @@ static void settings_update_label(lv_obj_t *item)
             snprintf(buf, sizeof(buf), "%s %s", on ? "√" : " ", def->label);
             break;
         }
-        case SET_TYPE_CYCLE:
+        case SET_TYPE_BRIGHTNESS:
             snprintf(buf, sizeof(buf), "%s %u%%", def->label,
-                     (unsigned)s_brightness_levels[def->cycle_idx]);
+                     (unsigned)s_brightness_pct);
             break;
         case SET_TYPE_ACTION:
             snprintf(buf, sizeof(buf), "  %s  >", def->label);
@@ -451,6 +452,119 @@ static void storage_show(void)
     if (s_storage_catcher) lv_group_focus_obj(s_storage_catcher);
 }
 
+/* ---- 调光子页面：UP/DOWN 连续调节 1-100%，ENTER/ESC 确认退出 ---- */
+
+static void brightness_update_ui(void)
+{
+    if (s_brightness_pct_label) {
+        lv_label_set_text_fmt(s_brightness_pct_label, "%u%%", (unsigned)s_brightness_pct);
+    }
+    if (s_brightness_bar) {
+        lv_bar_set_value(s_brightness_bar, (int)s_brightness_pct, LV_ANIM_OFF);
+    }
+}
+
+/* 步进自适应：低亮度更精细（大范围调光的关键），高亮度大步快调 */
+static void brightness_adjust(int dir)
+{
+    int step;
+    if (s_brightness_pct < 10)      step = 1;
+    else if (s_brightness_pct < 30) step = 2;
+    else if (s_brightness_pct < 60) step = 5;
+    else                            step = 10;
+
+    int pct = (int)s_brightness_pct;
+    if (dir > 0) {
+        pct += step;
+        if (pct > 100) pct = 100;
+    } else {
+        pct -= step;
+        if (pct < 1) pct = 1;   /* 最低保留 1%，避免"黑屏像坏了" */
+    }
+    if (pct == (int)s_brightness_pct) return;
+
+    s_brightness_pct = (uint8_t)pct;
+    nv3007_set_brightness(s_brightness_pct);
+    settings_save_brightness_pct(pct);   /* write-through 持久化 */
+
+    brightness_update_ui();
+    if (s_settings_items[0]) settings_update_label(s_settings_items[0]);  /* 同步设置列表行 */
+}
+
+static void brightness_panel_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) != LV_EVENT_KEY) return;
+
+    uint32_t key = lv_indev_get_key(lv_indev_active());
+    if (key == LV_KEY_UP) {
+        brightness_adjust(1);
+        return;
+    }
+    if (key == LV_KEY_DOWN) {
+        brightness_adjust(-1);
+        return;
+    }
+    if (key == LV_KEY_ENTER || key == LV_KEY_ESC) {
+        /* 确认/返回：关面板，焦点回到设置列表（亮度已实时持久化） */
+        if (s_brightness_panel) lv_obj_add_flag(s_brightness_panel, LV_OBJ_FLAG_HIDDEN);
+        if (s_settings_items[0]) lv_group_focus_obj(s_settings_items[0]);
+        return;  /* 吞掉按键，不往上传递 */
+    }
+}
+
+static void build_sub_brightness(void)
+{
+    /* 面板容器（与存储空间子页同风格） */
+    s_brightness_panel = make_panel(lv_screen_active(), SUB_W, 180);
+    lv_obj_center(s_brightness_panel);
+
+    /* 标题 */
+    lv_obj_t *title = lv_label_create(s_brightness_panel);
+    lv_label_set_text(title, "亮度");
+    lv_obj_set_style_text_color(title, lv_color_hex(COL_TEXT), 0);
+    lv_obj_set_style_text_font(title, s_font_big, 0);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 10);
+
+    /* 当前亮度百分比（大号） */
+    s_brightness_pct_label = lv_label_create(s_brightness_panel);
+    lv_obj_set_style_text_color(s_brightness_pct_label, lv_color_hex(COL_TEXT), 0);
+    lv_obj_set_style_text_font(s_brightness_pct_label, s_font_big, 0);
+    lv_obj_align(s_brightness_pct_label, LV_ALIGN_TOP_MID, 0, 58);
+
+    /* 亮度条 */
+    s_brightness_bar = lv_bar_create(s_brightness_panel);
+    lv_obj_remove_style_all(s_brightness_bar);
+    lv_obj_set_size(s_brightness_bar, SUB_W - 24, 8);
+    lv_obj_align(s_brightness_bar, LV_ALIGN_TOP_MID, 0, 110);
+    lv_obj_set_style_bg_color(s_brightness_bar, lv_color_hex(COL_BORDER), 0);
+    lv_obj_set_style_bg_opa(s_brightness_bar, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_brightness_bar, 4, 0);
+    lv_obj_set_style_bg_color(s_brightness_bar, lv_color_hex(COL_HI), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(s_brightness_bar, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(s_brightness_bar, 4, LV_PART_INDICATOR);
+    lv_bar_set_range(s_brightness_bar, 1, 100);
+
+    /* 按键捕获 */
+    lv_obj_t *c = lv_obj_create(s_brightness_panel);
+    lv_obj_remove_style_all(c);
+    lv_obj_set_size(c, LV_PCT(100), LV_PCT(100));
+    lv_obj_add_flag(c, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+    lv_obj_add_event_cb(c, brightness_panel_cb, LV_EVENT_KEY, NULL);
+    lv_group_add_obj(s_sub_group, c);
+    s_brightness_catcher = c;
+
+    lv_obj_add_flag(s_brightness_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void brightness_show(void)
+{
+    if (!s_brightness_panel) return;
+    brightness_update_ui();
+    lv_obj_remove_flag(s_brightness_panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_brightness_panel);
+    if (s_brightness_catcher) lv_group_focus_obj(s_brightness_catcher);
+}
+
 static void settings_item_cb(lv_event_t *e)
 {
     lv_obj_t *obj = lv_event_get_target(e);
@@ -478,12 +592,9 @@ static void settings_item_cb(lv_event_t *e)
             default: break;
             }
             break;
-        case SET_TYPE_CYCLE:
-            /* 循环到下一档亮度 */
-            def->cycle_idx = (def->cycle_idx + 1) % BRIGHTNESS_LEVEL_COUNT;
-            nv3007_set_brightness(s_brightness_levels[def->cycle_idx]);
-            settings_update_label(obj);
-            settings_save_brightness((int)def->cycle_idx);
+        case SET_TYPE_BRIGHTNESS:
+            /* 打开调光子页面 */
+            brightness_show();
             break;
         case SET_TYPE_ACTION:
             storage_show();
@@ -494,10 +605,8 @@ static void settings_item_cb(lv_event_t *e)
 
 static void build_sub_settings(void)
 {
-    /* 从 NVS 恢复亮度档位（默认 index 3 = 100%） */
-    int brightness_idx = settings_load_brightness(3);
-    if (brightness_idx < 0 || brightness_idx >= (int)BRIGHTNESS_LEVEL_COUNT) brightness_idx = 3;
-    s_settings_defs[0].cycle_idx = (uint8_t)brightness_idx;
+    /* 从 NVS 恢复亮度百分比（默认 100%，旧版档位索引自动迁移） */
+    s_brightness_pct = (uint8_t)settings_load_brightness_pct(100);
 
     lv_obj_t *p = make_panel(lv_screen_active(), SUB_W, SUB_H);
     lv_obj_center(p);
@@ -540,7 +649,7 @@ static void build_sub_settings(void)
     }
 
     /* 应用当前亮度到硬件（使用 NVS 恢复的值） */
-    nv3007_set_brightness(s_brightness_levels[s_settings_defs[0].cycle_idx]);
+    nv3007_set_brightness(s_brightness_pct);
 
     lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
 }
@@ -1093,6 +1202,7 @@ void menu_create(lv_obj_t *screen, const lv_font_t *font_small, const lv_font_t 
     build_menu();
     build_sub_anim_list();
     build_sub_storage();
+    build_sub_brightness();
     for (int i = 0; i < (int)ITEM_COUNT; i++) {
         if (s_items[i].sub_id == 1) {
             build_sub_settings();
@@ -1171,6 +1281,7 @@ void sub_close(void)
         if (s_sub[i]) lv_obj_add_flag(s_sub[i], LV_OBJ_FLAG_HIDDEN);
     }
     if (s_storage_panel) lv_obj_add_flag(s_storage_panel, LV_OBJ_FLAG_HIDDEN);
+    if (s_brightness_panel) lv_obj_add_flag(s_brightness_panel, LV_OBJ_FLAG_HIDDEN);
 
     /* 离开扩列页时暂停设备列表刷新 */
     if (s_friend_refresh_timer) {

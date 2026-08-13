@@ -25,7 +25,7 @@ void settings_save_friend_style(int s);
 void settings_save_friend_color(int c);
 void settings_save_friend_dist(int d);
 void settings_save_friend_enabled(bool en);
-void settings_save_brightness(int idx);
+void settings_save_brightness_pct(int pct);   /* 1-100，写入 "bl_pct" */
 void settings_save_dbg_perf(bool on);
 void settings_save_dbg_anim(bool on);
 void settings_save_dbg_mem(bool on);
@@ -37,7 +37,7 @@ int  settings_load_friend_style(int default_val);
 int  settings_load_friend_color(int default_val);
 int  settings_load_friend_dist(int default_val);
 bool settings_load_friend_enabled(bool default_val);
-int  settings_load_brightness(int default_val);
+int  settings_load_brightness_pct(int default_pct);   /* 1-100；兼容旧版档位索引自动迁移 */
 bool settings_load_dbg_perf(bool default_val);
 bool settings_load_dbg_anim(bool default_val);
 bool settings_load_dbg_mem(bool default_val);

@@ -1,0 +1,149 @@
+/*
+ * settings_store.c - NVS 配置持久化实现
+ *
+ * 写穿（write-through）策略：每次设置变更立即写入 NVS，无需 flush。
+ * esp-idf 的 nvs_set_xxx 会自动提交到 flash。
+ */
+#include "settings_store.h"
+
+#include "esp_log.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+
+static const char *TAG = "settings";
+
+#define NVS_NAMESPACE  "epass"
+
+static nvs_handle_t s_handle = 0;
+static bool         s_ready  = false;
+
+/* ---- 内部辅助 ---- */
+
+static int32_t load_i32(const char *key, int32_t def)
+{
+    if (!s_ready) return def;
+    int32_t val = 0;
+    esp_err_t err = nvs_get_i32(s_handle, key, &val);
+    if (err == ESP_OK) return val;
+    return def;
+}
+
+static void save_i32(const char *key, int32_t val)
+{
+    if (!s_ready) return;
+    esp_err_t err = nvs_set_i32(s_handle, key, val);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "nvs_set_i32(%s) failed: %s", key, esp_err_to_name(err));
+    }
+}
+
+/* ---- 公开 API ---- */
+
+void settings_store_init(void)
+{
+    if (s_ready) return;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &s_handle);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "nvs_open failed: %s — settings won't persist",
+                 esp_err_to_name(err));
+        return;
+    }
+    s_ready = true;
+    ESP_LOGI(TAG, "ready (namespace=%s)", NVS_NAMESPACE);
+}
+
+/* ---- 保存 ---- */
+
+void settings_save_anim_idx(int idx)
+{
+    save_i32("anim_idx", (int32_t)idx);
+}
+
+void settings_save_friend_style(int s)
+{
+    save_i32("friend_style", (int32_t)s);
+}
+
+void settings_save_friend_color(int c)
+{
+    save_i32("friend_color", (int32_t)c);
+}
+
+void settings_save_friend_dist(int d)
+{
+    save_i32("friend_dist", (int32_t)d);
+}
+
+void settings_save_friend_enabled(bool en)
+{
+    save_i32("friend_enabled", (int32_t)en);
+}
+
+/* ---- 加载 ---- */
+
+int settings_load_anim_idx(int default_val)
+{
+    return (int)load_i32("anim_idx", (int32_t)default_val);
+}
+
+int settings_load_friend_style(int default_val)
+{
+    return (int)load_i32("friend_style", (int32_t)default_val);
+}
+
+int settings_load_friend_color(int default_val)
+{
+    return (int)load_i32("friend_color", (int32_t)default_val);
+}
+
+int settings_load_friend_dist(int default_val)
+{
+    return (int)load_i32("friend_dist", (int32_t)default_val);
+}
+
+bool settings_load_friend_enabled(bool default_val)
+{
+    return load_i32("friend_enabled", (int32_t)default_val) != 0;
+}
+
+void settings_save_brightness(int idx)
+{
+    save_i32("brightness", (int32_t)idx);
+}
+
+void settings_save_dbg_perf(bool on)
+{
+    save_i32("dbg_perf", (int32_t)on);
+}
+
+void settings_save_dbg_anim(bool on)
+{
+    save_i32("dbg_anim", (int32_t)on);
+}
+
+void settings_save_dbg_mem(bool on)
+{
+    save_i32("dbg_mem", (int32_t)on);
+}
+
+int settings_load_brightness(int default_val)
+{
+    int v = (int)load_i32("brightness", (int32_t)default_val);
+    if (v < 0 || v >= 4) v = default_val;  /* 0..3 valid for brightness levels */
+    return v;
+}
+
+bool settings_load_dbg_perf(bool default_val)
+{
+    return load_i32("dbg_perf", (int32_t)default_val) != 0;
+}
+
+bool settings_load_dbg_anim(bool default_val)
+{
+    return load_i32("dbg_anim", (int32_t)default_val) != 0;
+}
+
+bool settings_load_dbg_mem(bool default_val)
+{
+    return load_i32("dbg_mem", (int32_t)default_val) != 0;
+}

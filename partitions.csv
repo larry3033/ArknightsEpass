@@ -1,0 +1,7 @@
+# epass 自定义分区表
+# factory 扩到 4MB；fonts 存全 GB2312 字库 .bin 文件
+# Name,   Type, SubType, Offset,  Size,    Flags
+nvs,      data, nvs,     0x9000,  0x6000,
+phy_init, data, phy,     0xf000,  0x1000,
+factory,  app,  factory, 0x10000, 0x400000,
+fonts,    data, undefined, 0x410000, 0x800000,

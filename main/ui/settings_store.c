@@ -79,6 +79,11 @@ void settings_save_friend_enabled(bool en)
     save_i32("friend_enabled", (int32_t)en);
 }
 
+void settings_save_rf_enabled(bool en)
+{
+    save_i32("rf_enabled", (int32_t)en);
+}
+
 /* ---- 加载 ---- */
 
 int settings_load_anim_idx(int default_val)
@@ -104,6 +109,11 @@ int settings_load_friend_dist(int default_val)
 bool settings_load_friend_enabled(bool default_val)
 {
     return load_i32("friend_enabled", (int32_t)default_val) != 0;
+}
+
+bool settings_load_rf_enabled(bool default_val)
+{
+    return load_i32("rf_enabled", (int32_t)default_val) != 0;
 }
 
 void settings_save_brightness_pct(int pct)

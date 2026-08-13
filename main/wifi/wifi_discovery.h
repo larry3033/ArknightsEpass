@@ -44,6 +44,14 @@ void wifi_discovery_start(void);
 void wifi_discovery_stop(void);
 bool wifi_discovery_is_running(void);
 
+/* 无线（WiFi 射频）电源开关。false: esp_wifi_stop() 完全下电射频省电；
+ * true: esp_wifi_start() 恢复 APSTA（AP 广播+静态 IP+DHCP 自动恢复）。
+ * 开启时若扫描引擎已就绪（扩列开启）自动恢复周期扫描。 */
+void wifi_discovery_set_radio_enabled(bool en);
+
+/** 当前无线射频是否上电（本模块维护，不查询 wifi 驱动） */
+bool wifi_discovery_radio_is_enabled(void);
+
 /* 获取当前设备列表（线程安全），返回实际设备数 */
 int wifi_discovery_get_devices(friend_device_t *list, int max);
 int wifi_discovery_get_device_count(void);

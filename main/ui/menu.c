@@ -304,7 +304,8 @@ static void build_sub_placeholder(int id, const char *title)
 typedef enum {
     SET_TYPE_BRIGHTNESS, /* 打开调光子页（UP/DOWN 连续调 1-100%） */
     SET_TYPE_ACTION,     /* 按 ENTER 触发动作（如刷新存储空间） */
-    SET_TYPE_TOGGLE,     /* 开关 */
+    SET_TYPE_TOGGLE,     /* 开关（调试项，状态源 player_dbg） */
+    SET_TYPE_RF,         /* 无线射频开关：状态源 wifi_discovery_radio_is_enabled */
 } settings_item_type_t;
 
 typedef struct {
@@ -315,6 +316,7 @@ typedef struct {
 
 static settings_item_def_t s_settings_defs[] = {
     { "亮度",        SET_TYPE_BRIGHTNESS, .dbg_item = 0 },
+    { "无线",        SET_TYPE_RF,         .dbg_item = 0 },
     { "存储空间",    SET_TYPE_ACTION,     .dbg_item = 0 },
     { "启动信息监控", SET_TYPE_TOGGLE, .dbg_item = PLAYER_DBG_PERF_MONITOR },
     { "显示动画名",  SET_TYPE_TOGGLE, .dbg_item = PLAYER_DBG_ANIM_NAME },
@@ -354,6 +356,11 @@ static void settings_update_label(lv_obj_t *item)
             snprintf(buf, sizeof(buf), "%s %u%%", def->label,
                      (unsigned)s_brightness_pct);
             break;
+        case SET_TYPE_RF: {
+            bool on = wifi_discovery_radio_is_enabled();
+            snprintf(buf, sizeof(buf), "%s %s", on ? "√" : " ", def->label);
+            break;
+        }
         case SET_TYPE_ACTION:
             snprintf(buf, sizeof(buf), "  %s  >", def->label);
             break;
@@ -365,14 +372,25 @@ static void settings_update_label(lv_obj_t *item)
 
 static lv_obj_t *s_storage_catcher = NULL;
 
+/* 按类型查找设置列表条目对象（ESC 关闭子页后把焦点回落回对应条目）。
+ * 用类型查找而非硬编码索引，避免列表项插入/移动导致焦点落到错误条目。 */
+static lv_obj_t *settings_item_by_type(settings_item_type_t type)
+{
+    for (int i = 0; i < (int)SETTINGS_ITEM_COUNT; i++) {
+        if (s_settings_defs[i].type == type) return s_settings_items[i];
+    }
+    return NULL;
+}
+
 static void storage_panel_cb(lv_event_t *e)
 {
     if (lv_event_get_code(e) == LV_EVENT_KEY) {
         uint32_t key = lv_indev_get_key(lv_indev_active());
         if (key == LV_KEY_ESC) {
-            /* 关闭存储子页面，焦点回到设置列表 */
+            /* 关闭存储子页面，焦点回到设置列表的「存储空间」条目 */
             if (s_storage_panel) lv_obj_add_flag(s_storage_panel, LV_OBJ_FLAG_HIDDEN);
-            if (s_settings_items[1]) lv_group_focus_obj(s_settings_items[1]);
+            lv_obj_t *storage_item = settings_item_by_type(SET_TYPE_ACTION);
+            if (storage_item) lv_group_focus_obj(storage_item);
             return;  /* 吞掉 ESC，不往上传递 */
         }
     }
@@ -596,6 +614,15 @@ static void settings_item_cb(lv_event_t *e)
             /* 打开调光子页面 */
             brightness_show();
             break;
+        case SET_TYPE_RF:
+            /* 无线射频电源开关：取反并持久化（扫描恢复在 set_radio_enabled(true) 内处理） */
+            {
+                bool on = wifi_discovery_radio_is_enabled();
+                wifi_discovery_set_radio_enabled(!on);
+                settings_save_rf_enabled(!on);
+                settings_update_label(obj);
+            }
+            break;
         case SET_TYPE_ACTION:
             storage_show();
             break;
@@ -705,6 +732,20 @@ static void friend_discovery_update_label(lv_obj_t *item)
 static void friend_refresh_device_list(void)
 {
     if (!s_friend_dev_header) return;
+
+    /* 无线射频关闭：不查询驱动，显示「(无线已关)」并隐藏设备列表 */
+    if (!wifi_discovery_radio_is_enabled()) {
+        if (s_friend_dev_labels[0]) {
+            lv_label_set_text(s_friend_dev_labels[0], "(无线已关)");
+            lv_obj_remove_flag(s_friend_dev_labels[0], LV_OBJ_FLAG_HIDDEN);
+        }
+        for (int i = 1; i < MAX_FRIEND_DEVICE_LABELS; i++) {
+            if (s_friend_dev_labels[i]) {
+                lv_obj_add_flag(s_friend_dev_labels[i], LV_OBJ_FLAG_HIDDEN);
+            }
+        }
+        return;
+    }
 
     friend_device_t devices[16];
     int count = wifi_discovery_get_devices(devices, 16);
@@ -960,6 +1001,15 @@ static char        s_bump_msg[64];
 
 static void bump_refresh_devices(void)
 {
+    /* 无线射频关闭：不监听、不查询驱动，状态行显示「(无线已关)」并隐藏设备列表 */
+    if (!wifi_discovery_radio_is_enabled()) {
+        if (s_bump_status_label) lv_label_set_text(s_bump_status_label, "(无线已关)");
+        for (int i = 0; i < MAX_BUMP_DEVICES; i++) {
+            if (s_bump_dev_items[i]) lv_obj_add_flag(s_bump_dev_items[i], LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
+
     /* 状态行 */
     if (s_bump_status_label) {
         bump_status_t st = bump_transfer_get_status();
@@ -1003,6 +1053,8 @@ static void bump_item_cb(lv_event_t *e)
     if (app_handle_nav_key(key)) return;
 
     if (key == LV_KEY_ENTER) {
+        /* 无线射频关闭：拒绝发起传输 */
+        if (!wifi_discovery_radio_is_enabled()) return;
         for (int i = 0; i < MAX_BUMP_DEVICES; i++) {
             if (obj != s_bump_dev_items[i]) continue;
             if (lv_obj_has_flag(s_bump_dev_items[i], LV_OBJ_FLAG_HIDDEN)) return;
@@ -1267,9 +1319,9 @@ void sub_open(int sub_id)
     if (sub_id == 3 && s_friend_refresh_timer) {
         lv_timer_resume(s_friend_refresh_timer);
     }
-    /* 进入碰一碰页时开启接收监听 */
+    /* 进入碰一碰页时开启接收监听（无线射频关闭时不监听） */
     if (sub_id == 5) {
-        bump_transfer_start_listen();
+        if (wifi_discovery_radio_is_enabled()) bump_transfer_start_listen();
         if (s_bump_refresh_timer) lv_timer_resume(s_bump_refresh_timer);
     }
     /* 进入设置页时无需特殊处理（存储空间已改为子页面） */

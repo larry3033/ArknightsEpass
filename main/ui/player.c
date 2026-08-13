@@ -396,6 +396,14 @@ static void friend_poll_timer_cb(lv_timer_t *t)
         }
         return;
     }
+    /* 无线射频关闭：不轮询设备，立即隐藏 overlay */
+    if (!wifi_discovery_radio_is_enabled()) {
+        if (s_friend_overlay_on) {
+            friend_overlay_set_active(false);
+            s_friend_overlay_on = false;
+        }
+        return;
+    }
 
     friend_device_t devices[16];
     int count = wifi_discovery_get_devices(devices, 16);

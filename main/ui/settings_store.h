@@ -25,6 +25,7 @@ void settings_save_friend_style(int s);
 void settings_save_friend_color(int c);
 void settings_save_friend_dist(int d);
 void settings_save_friend_enabled(bool en);
+void settings_save_rf_enabled(bool en);       /* 无线射频电源开关，写入 "rf_enabled" */
 void settings_save_brightness_pct(int pct);   /* 1-100，写入 "bl_pct" */
 void settings_save_dbg_perf(bool on);
 void settings_save_dbg_anim(bool on);
@@ -37,6 +38,7 @@ int  settings_load_friend_style(int default_val);
 int  settings_load_friend_color(int default_val);
 int  settings_load_friend_dist(int default_val);
 bool settings_load_friend_enabled(bool default_val);
+bool settings_load_rf_enabled(bool default_val);      /* 默认 true（首启动射频开启） */
 int  settings_load_brightness_pct(int default_pct);   /* 1-100；兼容旧版档位索引自动迁移 */
 bool settings_load_dbg_perf(bool default_val);
 bool settings_load_dbg_anim(bool default_val);

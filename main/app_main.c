@@ -55,7 +55,7 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
-    // 1.6. WiFi 发现模块初始化（不启动，启动由菜单控制）
+    // 1.6. WiFi 发现模块初始化（仅配置不启动射频；射频电源由下方 rf_enabled 决定）
     ESP_LOGI(TAG, "init WiFi discovery...");
     char dev_name[32] = "epass01";
     /* 设备名优先读 /sd/meta.json 的 "name" 字段（上位机写入），无则用默认。
@@ -86,6 +86,9 @@ void app_main(void)
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "WiFi discovery init failed: %s — continuing without WiFi",
                  esp_err_to_name(ret));
+    } else {
+        /* 应用无线射频开关（NVS 持久化，默认开）。关闭时射频完全下电省电。 */
+        wifi_discovery_set_radio_enabled(settings_load_rf_enabled(true));
     }
 
     // 1.7. 碰一碰传输模块初始化（worker 任务 + STA 事件）

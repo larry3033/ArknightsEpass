@@ -44,6 +44,9 @@ static volatile int   s_scan_pause_ref = 0;
 /* 由设备名派生的唯一 AP 子网（避免两台设备同为 192.168.4.1 导致路由冲突） */
 static uint32_t       s_ap_subnet = 0;
 
+/* 无线（WiFi 射频）电源状态。init 只配置不启动，由 set_radio_enabled 控制。 */
+static bool           s_radio_enabled = false;
+
 static uint32_t name_hash(const char *s)
 {
     uint32_t h = 5381;
@@ -114,8 +117,8 @@ static void scan_task(void *arg)
     while (1) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(SCAN_INTERVAL_MS));
 
-        /* 传输期间暂停扫描（STA 被连接占用 / 接收时锁 radio） */
-        if (!s_running || s_scan_pause_ref > 0) continue;
+        /* 传输期间暂停扫描（STA 被连接占用 / 接收时锁 radio）；射频下电时直接跳过 */
+        if (!s_running || !s_radio_enabled || s_scan_pause_ref > 0) continue;
 
         /* 非阻塞扫描：调用后等 SCAN_DONE 事件 */
         wifi_scan_config_t scan_cfg = {
@@ -232,6 +235,25 @@ static void scan_task(void *arg)
 
 /* ---- 公开 API ---- */
 
+/* 应用唯一 AP 子网静态 IP + 启动 DHCP server（init 时配置；
+ * 射频重启后由 set_radio_enabled 兜底重设一次，防御跨版本/已知 dhcps 失败） */
+static void ap_apply_static_ip(void)
+{
+    if (!s_ap_netif || s_ap_subnet == 0) return;
+    uint8_t sub = (uint8_t)((s_ap_subnet >> 8) & 0xFF);
+    esp_netif_ip_info_t ap_ip = {
+        .ip      = { .addr = ESP_IP4TOADDR(192, 168, sub, 1) },
+        .netmask = { .addr = ESP_IP4TOADDR(255, 255, 255, 0) },
+        .gw      = { .addr = ESP_IP4TOADDR(192, 168, sub, 1) },
+    };
+    esp_netif_dhcps_stop(s_ap_netif);
+    if (esp_netif_set_ip_info(s_ap_netif, &ap_ip) != ESP_OK) {
+        ESP_LOGW(TAG, "set AP ip 192.168.%u.1 failed", sub);
+    }
+    esp_netif_dhcps_start(s_ap_netif);
+    ESP_LOGI(TAG, "AP subnet: 192.168.%u.1/24", sub);
+}
+
 esp_err_t wifi_discovery_init(const char *my_name)
 {
     if (s_inited) return ESP_OK;
@@ -290,27 +312,8 @@ esp_err_t wifi_discovery_init(const char *my_name)
         return err;
     }
 
-    /* 配置唯一 AP 子网（须在 esp_wifi_start 前） */
-    if (s_ap_netif) {
-        esp_netif_ip_info_t ap_ip = {
-            .ip      = { .addr = ESP_IP4TOADDR(192, 168, sub, 1) },
-            .netmask = { .addr = ESP_IP4TOADDR(255, 255, 255, 0) },
-            .gw      = { .addr = ESP_IP4TOADDR(192, 168, sub, 1) },
-        };
-        esp_netif_dhcps_stop(s_ap_netif);
-        if (esp_netif_set_ip_info(s_ap_netif, &ap_ip) != ESP_OK) {
-            ESP_LOGW(TAG, "set AP ip 192.168.%u.1 failed", sub);
-        }
-        esp_netif_dhcps_start(s_ap_netif);
-        ESP_LOGI(TAG, "AP subnet: 192.168.%u.1/24", sub);
-    }
-
-    /* 启动 WiFi */
-    err = esp_wifi_start();
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "esp_wifi_start failed: %s", esp_err_to_name(err));
-        return err;
-    }
+    /* 配置唯一 AP 子网（静态 IP + DHCP server；射频上电时自动生效） */
+    ap_apply_static_ip();
 
     ESP_LOGI(TAG, "init OK, AP SSID=\"%s\"", ap_ssid);
 
@@ -352,6 +355,46 @@ void wifi_discovery_stop(void)
     xSemaphoreGive(s_mutex);
 
     ESP_LOGI(TAG, "discovery stopped");
+}
+
+void wifi_discovery_set_radio_enabled(bool en)
+{
+    if (!s_inited) return;
+    if (s_radio_enabled == en) return;
+
+    if (en) {
+        /* 驱动保留 APSTA 模式 + AP/STA 配置，直接重启射频 */
+        esp_err_t err = esp_wifi_start();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "esp_wifi_start failed: %s", esp_err_to_name(err));
+            return;
+        }
+        /* 兜底重设静态 IP + DHCP server（v6.0.2 在 AP_START 会自动恢复，此处防御） */
+        ap_apply_static_ip();
+        s_radio_enabled = true;
+        ESP_LOGI(TAG, "radio ON (APSTA up)");
+        /* 若扫描引擎已就绪（扩列发现开启），立即触发首轮扫描 */
+        if (s_running && s_scan_task) {
+            xTaskNotifyGive(s_scan_task);
+        }
+    } else {
+        /* 1. 先关闸：扫描任务立即不再发起扫描（s_running 保留 true，
+         *    使扩列发现 UI 状态一致，射频重开后自动恢复扫描，无需重新开启扩列） */
+        s_radio_enabled = false;
+        /* 2. 射频下电（boot 时射频未启动则返回 NOT_STARTED，无害）。
+         *    设备表不清除：friend/bump 页面按射频状态显示「(无线已关)」，
+         *    overlay 由 player 轮询的射频检查立即隐藏。 */
+        esp_err_t err = esp_wifi_stop();
+        if (err != ESP_OK && err != ESP_ERR_WIFI_NOT_STARTED) {
+            ESP_LOGW(TAG, "esp_wifi_stop failed: %s", esp_err_to_name(err));
+        }
+        ESP_LOGI(TAG, "radio OFF");
+    }
+}
+
+bool wifi_discovery_radio_is_enabled(void)
+{
+    return s_radio_enabled;
 }
 
 bool wifi_discovery_is_running(void)

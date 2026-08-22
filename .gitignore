@@ -88,6 +88,8 @@ frames/
 # 内部文档与个人工具脚本（含硬编码本机路径/串口号）
 HANDOFF.md
 .claude/
+.opencode/
+AGENTS.md
 dependencies.lock
 _bld.ps1
 _install.bat

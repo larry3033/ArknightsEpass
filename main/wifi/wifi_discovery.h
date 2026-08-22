@@ -79,6 +79,14 @@ void wifi_discovery_pause_scan(void);
 /** 恢复周期扫描（与 pause 配对）。引用计数，归零才真正恢复。 */
 void wifi_discovery_resume_scan(void);
 
+/* ---- 碰一碰传输用：AP 子网切换（固定 192.168.4.1） ---- */
+
+/** 传输期间把本机 AP 临时改到备用子网（避免与对端同为 192.168.4.1 时路由"发给自己"）。 */
+void wifi_discovery_ap_use_bump_subnet(void);
+
+/** 传输结束恢复固定子网 192.168.4.1。 */
+void wifi_discovery_ap_restore_subnet(void);
+
 #ifdef __cplusplus
 }
 #endif

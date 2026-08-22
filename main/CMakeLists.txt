@@ -6,10 +6,10 @@ idf_component_register(
          "ui/app.c" "ui/player.c" "ui/menu.c" "ui/sd_font.c" "ui/sd_card.c"
          "ui/anim_source.c" "ui/battery_source.c" "ui/battery_widget.c"
          "ui/friend_overlay.c" "ui/settings_store.c"
-         "wifi/wifi_discovery.c" "wifi/bump_transfer.c"
+         "wifi/wifi_discovery.c" "wifi/bump_transfer.c" "wifi/phone_sync.c"
          "input/adc_keys.c"
          "assets/font_cn_16.c" "assets/font_cn_24.c"
     INCLUDE_DIRS "." "display" "video" "ui" "input" "wifi"
-    PRIV_REQUIRES esp_lcd lvgl esp_lvgl_port driver esp_new_jpeg esp_timer sdmmc fatfs esp_adc esp_driver_ledc esp_wifi esp_netif nvs_flash cjson lwip esp_event esp_hw_support spi_flash esp_psram esp_app_format
+    PRIV_REQUIRES esp_lcd lvgl esp_lvgl_port driver esp_new_jpeg esp_timer sdmmc fatfs esp_adc esp_driver_ledc esp_wifi esp_netif nvs_flash cjson lwip esp_event esp_hw_support spi_flash esp_psram esp_app_format esp_http_server
     EMBED_FILES "assets/intro.mjpeg" "assets/loop.mjpeg"
 )

@@ -11,6 +11,10 @@
 
 void anim_source_init(void);
 
+/* 重新扫描 SD 卡动画目录（手机同步上传动画后调用；释放旧条目再扫）。
+ * 需在 LVGL 锁内调用（与菜单读取互斥）。 */
+void anim_source_rescan(void);
+
 int         anim_source_get_count(void);      /* 组总数 */
 const char *anim_source_get_name(int idx);    /* 组名 */
 bool        anim_source_has_intro(int idx);   /* 该组是否有入场动画 */

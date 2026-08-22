@@ -22,6 +22,7 @@
 #include "ui/settings_store.h"
 #include "wifi/wifi_discovery.h"
 #include "wifi/bump_transfer.h"
+#include "wifi/phone_sync.h"
 #include <stdio.h>
 #include <string.h>
 #include "cJSON.h"
@@ -94,6 +95,10 @@ void app_main(void)
     // 1.7. 碰一碰传输模块初始化（worker 任务 + STA 事件）
     ESP_LOGI(TAG, "init bump transfer...");
     bump_transfer_init();
+
+    // 1.8. 手机同步模块初始化（读取 meta bio 缓存；HTTP server 按需启动）
+    ESP_LOGI(TAG, "init phone sync...");
+    phone_sync_init();
 
     // 2. 初始化 NV3007 显示屏
     esp_lcd_panel_handle_t panel = nv3007_init();

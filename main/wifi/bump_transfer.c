@@ -386,6 +386,7 @@ static void handle_send(const char *peer)
     size_t meta_len = 0;
     bool scan_paused = false;
     bool sta_active = false;
+    bool ap_changed = false;
 
     s_busy = true;
     s_stop_requested = false;
@@ -416,6 +417,12 @@ static void handle_send(const char *peer)
         goto finish;
     }
     sta_active = true;
+
+    /* 固定子网 192.168.4.1 下，本机 AP 与对端同网段会让 lwip 把对端 IP
+     * 路由回本机 AP（"发给自己"）。传输期间把本机 AP 临时改到备用子网，
+     * 保证到对端 192.168.4.1 的流量走 STA；发送完恢复。 */
+    wifi_discovery_ap_use_bump_subnet();
+    ap_changed = true;
 
     esp_netif_t *sta = wifi_discovery_get_sta_netif();
     esp_netif_ip_info_t ip;
@@ -460,6 +467,7 @@ finish:
     if (fd >= 0) close(fd);
     if (meta) free(meta);
     if (sta_active) sta_cleanup();
+    if (ap_changed) wifi_discovery_ap_restore_subnet();
     if (scan_paused) wifi_discovery_resume_scan();
     s_busy = false;
 }

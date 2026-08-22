@@ -24,6 +24,7 @@
 #include "esp_partition.h"
 #include "wifi/wifi_discovery.h"
 #include "wifi/bump_transfer.h"
+#include "wifi/phone_sync.h"
 #include "friend_overlay.h"
 #include "settings_store.h"
 #include "esp_chip_info.h"
@@ -58,6 +59,7 @@ typedef struct {
 static const menu_item_t s_items[] = {
     { "动画列表", 0 },
     { "设置",     1 },
+    { "手机同步", 2 },
     { "扩列",     3 },
     { "扩列图",   4 },
     { "碰一碰",   5 },
@@ -87,11 +89,24 @@ static const lv_font_t *s_font_small = NULL;
 static const lv_font_t *s_font_big   = NULL;
 static menu_anim_select_cb_t s_anim_cb = NULL;
 
+/* 手机同步子页 */
+static lv_obj_t    *s_psync_labels[3] = { NULL, NULL, NULL };  /* 0=WiFi 1=URL 2=状态 */
+static lv_timer_t  *s_psync_timer = NULL;
+
+/* 手机同步上传后待重建标志（LVGL 上下文外置位） */
+static bool s_anim_list_dirty = false;
+static bool s_friend_dirty    = false;
+
+/* 扩列图资源（重建时释放） */
+static uint8_t      *s_friend_pixels = NULL;
+static lv_image_dsc_t *s_friend_dsc  = NULL;
+
 static lv_obj_t *make_panel(lv_obj_t *parent, int w, int h);
 static lv_obj_t *make_item(lv_obj_t *parent, const char *text);
 static void build_menu(void);
 static void build_sub_anim_list(void);
 static void build_sub_placeholder(int id, const char *title);
+static void build_sub_friend_image(void);
 static void build_sub_device_info(void);
 
 lv_group_t *menu_group(void) { return s_menu_group; }
@@ -267,6 +282,28 @@ static void build_sub_anim_list(void)
     }
 
     lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* 手机同步上传动画后重建动画列表子页（保留当前播放指示圆点） */
+static void rebuild_anim_list(void)
+{
+    if (!s_anim_list_dirty) return;
+    s_anim_list_dirty = false;
+
+    int cur = s_current_anim;   /* build_sub_anim_list 会重置 s_current_anim，先保存 */
+    if (s_sub[0]) {
+        lv_obj_delete(s_sub[0]);
+        s_sub[0] = NULL;
+        s_sub_target[0] = NULL;
+    }
+    s_anim_dot = NULL;
+    s_anim_item_count = 0;
+    build_sub_anim_list();
+
+    if (cur > 0 && cur < s_anim_item_count && s_anim_dot) {
+        lv_obj_set_parent(s_anim_dot, s_anim_items[cur]);
+        lv_obj_align(s_anim_dot, LV_ALIGN_LEFT_MID, 10, 0);
+    }
 }
 
 static void build_sub_placeholder(int id, const char *title)
@@ -835,6 +872,83 @@ static void friend_discovery_item_cb(lv_event_t *e)
 #define FRIEND_RAW_W  142
 #define FRIEND_RAW_H  428
 
+/* ---- 手机同步：WiFi 热点 + HTTP 内容管理 ---- */
+
+static void psync_timer_cb(lv_timer_t *t)
+{
+    LV_UNUSED(t);
+    if (!s_psync_labels[2]) return;
+    if (!wifi_discovery_radio_is_enabled()) {
+        lv_label_set_text(s_psync_labels[2], "(无线已关)");
+        return;
+    }
+    if (!phone_sync_is_running()) {
+        lv_label_set_text(s_psync_labels[2], "Starting...");
+        return;
+    }
+    int n = phone_sync_client_count();
+    if (n > 0) {
+        lv_label_set_text_fmt(s_psync_labels[2], "%d phone connected", n);
+    } else {
+        lv_label_set_text(s_psync_labels[2], "Idle - waiting phone");
+    }
+}
+
+static void build_sub_phone_sync(void)
+{
+    lv_obj_t *p = make_panel(lv_screen_active(), SUB_W, SUB_H);
+    lv_obj_center(p);
+    s_sub[2] = p;
+
+    /* 标题 */
+    lv_obj_t *title = lv_label_create(p);
+    lv_label_set_text(title, "手机同步");
+    lv_obj_set_style_text_color(title, lv_color_hex(COL_TEXT), 0);
+    lv_obj_set_style_text_font(title, s_font_big, 0);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 10);
+
+    /* 热点名（= 设备名；IP 固定 192.168.4.1 不显示，手机 app 固定请求） */
+    char line[96];
+    snprintf(line, sizeof(line), "WiFi: %s", wifi_discovery_get_my_name());
+    lv_obj_t *lbl = lv_label_create(p);
+    lv_label_set_text(lbl, line);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(COL_TEXT), 0);
+    lv_obj_set_style_text_font(lbl, s_font_small, 0);
+    lv_obj_align(lbl, LV_ALIGN_TOP_MID, 0, 70);
+    s_psync_labels[0] = lbl;
+
+    /* 状态行（每秒刷新） */
+    lbl = lv_label_create(p);
+    lv_label_set_text(lbl, "Idle");
+    lv_obj_set_style_text_color(lbl, lv_color_hex(COL_DIM), 0);
+    lv_obj_set_style_text_font(lbl, s_font_small, 0);
+    lv_obj_align(lbl, LV_ALIGN_TOP_MID, 0, 110);
+    s_psync_labels[2] = lbl;
+
+    /* 操作说明（ASCII） */
+    lv_obj_t *hint = lv_label_create(p);
+    lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+    lv_label_set_text(hint, "Phone: join this WiFi,\nthen sync via epass app.\n\nUpload: animation (mjpeg),\nfriend.raw, device name & bio.");
+    lv_obj_set_style_text_color(hint, lv_color_hex(COL_DIM), 0);
+    lv_obj_set_style_text_font(hint, s_font_small, 0);
+    lv_obj_set_width(hint, SUB_W - 14);
+    lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 150);
+
+    /* 按键捕获层（ESC 返回菜单） */
+    lv_obj_t *c = lv_obj_create(p);
+    lv_obj_remove_style_all(c);
+    lv_obj_set_size(c, LV_PCT(100), LV_PCT(100));
+    lv_obj_add_flag(c, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+    lv_obj_add_event_cb(c, sub_catcher_cb, LV_EVENT_KEY, NULL);
+    lv_group_add_obj(s_sub_group, c);
+    s_sub_target[2] = c;
+
+    s_psync_timer = lv_timer_create(psync_timer_cb, 1000, NULL);
+    lv_timer_pause(s_psync_timer);
+
+    lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void build_sub_friend_discovery(void)
 {
     lv_obj_t *p = make_panel(lv_screen_active(), SUB_W, SUB_H);
@@ -924,6 +1038,33 @@ static void build_sub_friend_discovery(void)
 #define FRIEND_RAW_W  142
 #define FRIEND_RAW_H  428
 
+static void free_friend_image(void)
+{
+    if (s_friend_pixels) {
+        heap_caps_free(s_friend_pixels);
+        s_friend_pixels = NULL;
+    }
+    if (s_friend_dsc) {
+        lv_free(s_friend_dsc);
+        s_friend_dsc = NULL;
+    }
+}
+
+/* 手机同步上传 friend.raw 后重建扩列图子页 */
+static void rebuild_sub_friend_image(void)
+{
+    if (!s_friend_dirty) return;
+    s_friend_dirty = false;
+
+    if (s_sub[4]) {
+        lv_obj_delete(s_sub[4]);
+        s_sub[4] = NULL;
+        s_sub_target[4] = NULL;
+        free_friend_image();
+    }
+    build_sub_friend_image();
+}
+
 static void build_sub_friend_image(void)
 {
     /* 全屏图片（2026-08-11 用户定案）：friend.raw 即 142×428，1:1 铺满整屏，
@@ -945,8 +1086,8 @@ static void build_sub_friend_image(void)
     }
 
     size_t size = FRIEND_RAW_W * FRIEND_RAW_H * 2;
-    uint8_t *pixels = heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
-    if (!pixels) {
+    s_friend_pixels = heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+    if (!s_friend_pixels) {
         fclose(f);
         lv_obj_t *d = lv_label_create(p);
         lv_label_set_text(d, "(内存不足)");
@@ -956,24 +1097,24 @@ static void build_sub_friend_image(void)
         goto catcher;
     }
 
-    size_t rd = fread(pixels, 1, size, f);
+    size_t rd = fread(s_friend_pixels, 1, size, f);
     fclose(f);
     if (rd != size) {
         ESP_LOGW("menu", "friend.raw read %u/%u bytes", (unsigned)rd, (unsigned)size);
     }
 
-    lv_image_dsc_t *dsc = lv_malloc(sizeof(lv_image_dsc_t));
-    memset(dsc, 0, sizeof(*dsc));
-    dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
-    dsc->header.cf = LV_COLOR_FORMAT_RGB565;
-    dsc->header.w = FRIEND_RAW_W;
-    dsc->header.h = FRIEND_RAW_H;
-    dsc->header.stride = FRIEND_RAW_W * 2;
-    dsc->data = pixels;
-    dsc->data_size = size;
+    s_friend_dsc = lv_malloc(sizeof(lv_image_dsc_t));
+    memset(s_friend_dsc, 0, sizeof(*s_friend_dsc));
+    s_friend_dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
+    s_friend_dsc->header.cf = LV_COLOR_FORMAT_RGB565;
+    s_friend_dsc->header.w = FRIEND_RAW_W;
+    s_friend_dsc->header.h = FRIEND_RAW_H;
+    s_friend_dsc->header.stride = FRIEND_RAW_W * 2;
+    s_friend_dsc->data = s_friend_pixels;
+    s_friend_dsc->data_size = size;
 
     lv_obj_t *img = lv_image_create(p);
-    lv_image_set_src(img, dsc);
+    lv_image_set_src(img, s_friend_dsc);
     lv_obj_center(img);   /* 1:1 铺满（142×428 == 屏幕） */
 
 catcher:
@@ -1168,9 +1309,16 @@ static void build_sub_device_info(void)
 
     char line[96];
 
-    /* 设备名（WiFi 广播名，来自 /sd/meta.json 或默认） */
+    /* 设备名（WiFi 广播名，来自 /sd/meta.json 或默认；热点 IP 固定 192.168.4.1 不显示） */
     snprintf(line, sizeof(line), "设备名: %s", wifi_discovery_get_my_name());
     device_info_line(box, line);
+
+    /* 设备简介（手机同步设置，/sd/meta.json 的 bio 字段） */
+    const char *bio = phone_sync_get_bio();
+    if (bio && bio[0]) {
+        snprintf(line, sizeof(line), "简介: %s", bio);
+        device_info_line(box, line);
+    }
 
     /* 芯片型号 */
     esp_chip_info_t ci;
@@ -1258,6 +1406,8 @@ void menu_create(lv_obj_t *screen, const lv_font_t *font_small, const lv_font_t 
     for (int i = 0; i < (int)ITEM_COUNT; i++) {
         if (s_items[i].sub_id == 1) {
             build_sub_settings();
+        } else if (s_items[i].sub_id == 2) {
+            build_sub_phone_sync();
         } else if (s_items[i].sub_id == 3) {
             build_sub_friend_discovery();
         } else if (s_items[i].sub_id == 4) {
@@ -1311,10 +1461,20 @@ void sub_open(int sub_id)
     for (int i = 0; i < (int)SUB_SLOTS; i++) {
         if (s_sub[i]) lv_obj_add_flag(s_sub[i], LV_OBJ_FLAG_HIDDEN);
     }
+
+    /* 手机同步上传后重建子页内容（动画列表 / 扩列图） */
+    if (sub_id == 0) rebuild_anim_list();
+    if (sub_id == 4) rebuild_sub_friend_image();
+
     lv_obj_remove_flag(s_sub[sub_id], LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_sub[sub_id]);   /* 保证子页在视频之上 */
     if (s_sub_target[sub_id]) lv_group_focus_obj(s_sub_target[sub_id]);
 
+    /* 进入手机同步页时启动 HTTP server（射频开时）+ 恢复状态刷新 */
+    if (sub_id == 2) {
+        if (wifi_discovery_radio_is_enabled()) phone_sync_start();
+        if (s_psync_timer) lv_timer_resume(s_psync_timer);
+    }
     /* 进入扩列页时恢复设备列表刷新 */
     if (sub_id == 3 && s_friend_refresh_timer) {
         lv_timer_resume(s_friend_refresh_timer);
@@ -1335,6 +1495,11 @@ void sub_close(void)
     if (s_storage_panel) lv_obj_add_flag(s_storage_panel, LV_OBJ_FLAG_HIDDEN);
     if (s_brightness_panel) lv_obj_add_flag(s_brightness_panel, LV_OBJ_FLAG_HIDDEN);
 
+    /* 离开手机同步页：停止 HTTP server（恢复扫描在 stop 内配对） */
+    if (s_psync_timer) {
+        lv_timer_pause(s_psync_timer);
+    }
+    phone_sync_stop();
     /* 离开扩列页时暂停设备列表刷新 */
     if (s_friend_refresh_timer) {
         lv_timer_pause(s_friend_refresh_timer);
@@ -1356,4 +1521,14 @@ void menu_set_current_anim(int idx)
     lv_obj_set_parent(s_anim_dot, s_anim_items[idx]);
     lv_obj_align(s_anim_dot, LV_ALIGN_LEFT_MID, 10, 0);
     s_current_anim = idx;
+}
+
+void menu_mark_anims_dirty(void)
+{
+    s_anim_list_dirty = true;
+}
+
+void menu_mark_friend_dirty(void)
+{
+    s_friend_dirty = true;
 }

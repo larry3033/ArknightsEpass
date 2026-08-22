@@ -28,3 +28,7 @@ void menu_set_current_anim(int idx);
 
 void sub_open(int sub_id);
 void sub_close(void);
+
+/* 手机同步上传动画/扩列图后调用：标记对应子页下次打开时重建（LVGL 上下文外调用安全） */
+void menu_mark_anims_dirty(void);
+void menu_mark_friend_dirty(void);

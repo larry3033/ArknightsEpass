@@ -67,7 +67,8 @@ static bool find_loop_file(const char *dir_path, char *out, size_t out_size)
     return file_exists(out);
 }
 
-void anim_source_init(void)
+/** 扫描 /sd/ 一级子目录，发现动画（loop.mjpeg 或 test_anim.mjpeg） */
+static void scan_sd(void)
 {
     /* SD 卡由 app_main 统一挂载，此处直接扫描 */
     if (!sd_card_is_mounted()) {
@@ -127,6 +128,23 @@ void anim_source_init(void)
     closedir(dir);
     ESP_LOGI(TAG, "scan done: 1 flash + %d SD = %d total",
               s_sd_count, 1 + s_sd_count);
+}
+
+void anim_source_init(void)
+{
+    scan_sd();
+}
+
+void anim_source_rescan(void)
+{
+    for (int i = 0; i < s_sd_count; i++) {
+        free(s_sd_entries[i].name);
+        free(s_sd_entries[i].loop_path);
+        free(s_sd_entries[i].intro_path);
+    }
+    s_sd_count = 0;
+    ESP_LOGI(TAG, "rescan SD anims");
+    scan_sd();
 }
 
 int anim_source_get_count(void)

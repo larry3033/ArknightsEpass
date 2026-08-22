@@ -30,6 +30,9 @@ static const char *TAG = "wifi_disc";
 #define SCAN_TASK_PRIO         3
 #define RSSI_WINDOW            3        /* 滑动平均窗口 */
 
+#define AP_SUBNET_FIXED  4              /* 固定 AP 子网：192.168.4.1（手机同步/碰一碰统一，手机 app 固定请求该 IP） */
+#define AP_SUBNET_BUMP   200            /* 碰一碰发送期间本机 AP 临时子网：避免与对端同为 192.168.4.1 时路由"发给自己" */
+
 static char           s_my_name[32];
 static bool           s_running = false;
 static bool           s_inited  = false;
@@ -41,20 +44,11 @@ static esp_netif_t   *s_ap_netif  = NULL;
 static esp_netif_t   *s_sta_netif = NULL;
 static volatile int   s_scan_pause_ref = 0;
 
-/* 由设备名派生的唯一 AP 子网（避免两台设备同为 192.168.4.1 导致路由冲突） */
+/* AP 子网（运行时固定 192.168.4.1；bump 发送期间临时改为 AP_SUBNET_BUMP） */
 static uint32_t       s_ap_subnet = 0;
 
 /* 无线（WiFi 射频）电源状态。init 只配置不启动，由 set_radio_enabled 控制。 */
 static bool           s_radio_enabled = false;
-
-static uint32_t name_hash(const char *s)
-{
-    uint32_t h = 5381;
-    while (*s) {
-        h = ((h << 5) + h) + (unsigned char)*s++;
-    }
-    return h;
-}
 
 static friend_device_t     s_devices[MAX_DEVICES];
 static int                 s_device_count = 0;
@@ -235,7 +229,7 @@ static void scan_task(void *arg)
 
 /* ---- 公开 API ---- */
 
-/* 应用唯一 AP 子网静态 IP + 启动 DHCP server（init 时配置；
+/* 应用 AP 静态 IP + 启动 DHCP server（init 时配置；
  * 射频重启后由 set_radio_enabled 兜底重设一次，防御跨版本/已知 dhcps 失败） */
 static void ap_apply_static_ip(void)
 {
@@ -254,6 +248,24 @@ static void ap_apply_static_ip(void)
     ESP_LOGI(TAG, "AP subnet: 192.168.%u.1/24", sub);
 }
 
+/* 临时切换 AP 子网（碰一碰发送期间用；DHCP 会随之重启） */
+static void ap_set_subnet(uint8_t sub)
+{
+    if (!s_ap_netif) return;
+    s_ap_subnet = 0xC0A80000u | ((uint32_t)sub << 8);
+    ap_apply_static_ip();
+}
+
+void wifi_discovery_ap_use_bump_subnet(void)
+{
+    ap_set_subnet(AP_SUBNET_BUMP);
+}
+
+void wifi_discovery_ap_restore_subnet(void)
+{
+    ap_set_subnet(AP_SUBNET_FIXED);
+}
+
 esp_err_t wifi_discovery_init(const char *my_name)
 {
     if (s_inited) return ESP_OK;
@@ -268,10 +280,11 @@ esp_err_t wifi_discovery_init(const char *my_name)
     s_ap_netif  = esp_netif_create_default_wifi_ap();
     s_sta_netif = esp_netif_create_default_wifi_sta();
 
-    /* 唯一 AP 子网：默认所有设备都在 192.168.4.1，发起方 STA 连入对端后
-     * 同 /24 双网卡会让 lwip 把对端 IP 路由回本机 AP。按名字派生独立子网。 */
-    uint8_t sub = 2 + (uint8_t)(name_hash(s_my_name) % 200);   /* 192.168.2..201 */
-    s_ap_subnet = 0xC0A80000u | ((uint32_t)sub << 8);          /* 192.168.<sub>.0 */
+    /* 固定 AP 子网 192.168.4.1（手机同步/碰一碰统一，手机 app 固定请求该 IP）。
+     * ⚠️ 碰一碰发送方 STA 连入对端后，本机 AP 与对端同为 192.168.4.1 会让 lwip
+     * 把对端 IP 路由回本机 AP（"发给自己"）；bump_transfer 发送期间临时把本机
+     * AP 改到 AP_SUBNET_BUMP 绕开冲突，发送完恢复。 */
+    s_ap_subnet = 0xC0A80000u | ((uint32_t)AP_SUBNET_FIXED << 8);
 
     /* WiFi 初始化 */
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();

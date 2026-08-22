@@ -1,7 +1,8 @@
 # ArknightsEpass（电子通行证 epass）
 
 一个基于 **ESP32-S3** 的可穿戴电子通行证徽章：**NV3007 142×428 竖屏** 播放 MJPEG 动画，
-内置「扩列」WiFi 近场发现与「碰一碰」WiFi 文件交换，UI 采用 **LVGL v9** 全中文界面。
+内置「扩列」WiFi 近场发现、「碰一碰」WiFi 文件交换与「手机同步」（WiFi 热点内容管理），
+UI 采用 **LVGL v9** 全中文界面。
 
 - 屏幕：NV3007（142×428，SPI 80MHz，RGB565 双缓冲）
 - MCU：ESP32-S3，16MB Flash，8MB Octal PSRAM
@@ -17,12 +18,13 @@
 | 🎬 MJPEG 动画播放 | 固件内嵌 2 段动画（入场播 1 次 → 循环播），SD 卡每个目录即一个动画（`loop.mjpeg` + 可选 `intro.mjpeg`），动画列表页切换 |
 | 📡 扩列（近场发现） | WiFi APSTA：每台设备开 `epass-<设备名>` 开放热点并周期扫描，RSSI 分级（贴身/很近/附近/较远），顶部显示指示器（圆点 / 箭头 + 颜色），可设距离阈值 |
 | 🤝 碰一碰（文件交换） | 发起方通过 WiFi 将自己的扩列图 `friend.raw` + `meta.json` 单向推送到对方 SD 卡 `/sd/download/<设备名>/` |
+| 📱 手机同步 | 设备开 `epass-<设备名>` 热点，手机连接后经 **HTTP :80（基础地址固定 `http://192.168.4.1`）** 上传动画、更换扩列图、修改设备名/简介；配套 Flutter 客户端（`flutter/`） |
 | 🔋 电池 | 顶部 canvas 自绘电池图标；充电显示「开始电力运输」动画框，低电（<5%）显示红色「电力不足」闪烁框 |
 | ⚙️ 设置 | 亮度（1-100% 连续调节，调光子页 UP/DOWN，低亮度细步进）、扩列开关/指示器样式/颜色、调试开关（性能监控/动画名/内存），NVS 持久化 |
 | ℹ️ 设备信息 | 芯片型号/修订版/内核数、芯片唯一 ID（eFuse MAC）、Flash/PSRAM 容量、CPU 频率、固件/IDF 版本、剩余内存 |
 | 🔤 中文字体 | 固件内嵌子集字库（16/24px，压缩位图），SD 卡 `fonts/simhei.ttf` 作为全字库回退（Tiny TTF 按需渲染，缓存 128 字形） |
 
-菜单结构：`动画列表 / 设置 / 扩列 / 扩列图 / 碰一碰 / 设备信息`。
+菜单结构：`动画列表 / 设置 / 手机同步 / 扩列 / 扩列图 / 碰一碰 / 设备信息`。
 
 ---
 
@@ -68,9 +70,12 @@
 │   ├── ui/sd_font.c            # SD 卡 TTF 全字库回退
 │   ├── ui/font_loader.c        # 【备用】Flash fonts 分区全 GB2312 字库（当前未接入）
 │   ├── ui/settings_store.c     # NVS 配置持久化（写穿策略）
-│   ├── wifi/wifi_discovery.c   # WiFi APSTA 近场发现（周期扫描 + RSSI 测距）
-│   ├── wifi/bump_transfer.c    # 碰一碰：WiFi TCP 单向文件交换
+│   ├── wifi/wifi_discovery.c   # WiFi APSTA 近场发现（周期扫描 + RSSI 测距；固定 AP 192.168.4.1）
+│   ├── wifi/bump_transfer.c    # 碰一碰：WiFi TCP 单向文件交换（发送期临时切换 AP 子网）
+│   ├── wifi/phone_sync.c       # 手机同步：WiFi 热点 + HTTP 内容管理（esp_http_server）
 │   └── assets/                 # 内嵌动画（intro.mjpeg / loop.mjpeg）与子集字库
+├── flutter/                    # 手机同步客户端（Flutter / Android）：
+│                               #   lib/api/epass_client.dart、connect/anim/friend/settings 页
 ├── hosttool/                   # 上位机内容编辑工具（PySide6）：
 │                               #   视频→MJPEG 动画、图片→friend.raw、本地预览
 ├── scripts/                    # 内容工具脚本（mp42mjpeg / img2raw565 / inspect_mjpeg）
@@ -115,11 +120,34 @@ idf.py -p <串口> flash monitor
 
 ---
 
+## 📱 手机同步（WiFi 热点 + HTTP）
+
+设备开启热点 `epass-<设备名>`（开放网络），手机连接后在浏览器或配套 App 中管理内容。
+**所有设备热点地址固定 `http://192.168.4.1`**（App 写死即可）。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/status` | 设备名 / 简介 / 动画列表 / 扩列图是否存在 / SD 剩余空间 |
+| POST | `/api/anim/<urlencoded目录名>?intro=0\|1` | 上传 MJPEG 容器（body 直传字节）到 `/sd/<目录名>/{loop,intro}.mjpeg`，成功自动刷新动画列表 |
+| POST | `/api/friend.raw` | 上传扩列图（body 恰好 121,552 字节 = 142×428 RGB565 小端） |
+| POST | `/api/meta` | 修改设备名/简介 `{"name":"..","bio":".."}`；改名字需重启生效（响应 `need_reboot`） |
+| POST | `/api/reboot` | 立即重启设备 |
+
+- 目录名支持中文（percent-encoded UTF-8），动画文件为 MJPEG 容器（格式见下）。
+- 上传动画需 `Content-Length`（不支持 chunked）。
+- **Flutter 客户端**：`flutter/`（Android），实现连接热点 + 固定 IP 请求 + 上传动画/扩列图 + 设备设置。
+
+### 详细协议
+
+见 `flutter/lib/api/epass_client.dart`（App 端实现），或固件 `main/wifi/phone_sync.c` 头部注释。
+
+---
+
 ## 💾 SD 卡内容
 
 ```
 /sd/
-├── meta.json            # 可选。设备名：{"name":"bob"}（影响 AP SSID 与设备信息页显示）
+├── meta.json            # 可选。{"name":"bob","bio":"简介"}：name 影响 AP SSID 与设备信息页
 ├── friend.raw           # 可选。扩列图（hosttool 生成，121,552 字节 = 142×428 RGB565）
 ├── fonts/
 │   └── simhei.ttf       # 可选。全字库回退字体（任意支持中文的 TTF 均可）
@@ -178,7 +206,7 @@ npx lv_font_conv --bpp 4 --size 16 --format lvgl --lv-font-name cn16 --lv-includ
 | IDF 在 Git Bash 下拒绝构建 | MSYSTEM 环境变量检测 | 用 PowerShell 包装脚本构建 |
 | cmake 崩溃 | 工程路径含中文 | 使用纯 ASCII 路径 |
 | `idf.py fullclean` 报组件校验失败 | 本地修改过 `managed_components/lvgl__lvgl` 源码 | 用 `rm -rf build` 全量重建 |
-| 两台设备 `碰一碰` 路由错乱 | 默认都占 192.168.4.1，同网段双网卡 | 已修复：按设备名派生唯一 AP 子网（192.168.2..201） |
+| 两台设备 `碰一碰` 路由错乱 | 双方 AP 都是 192.168.4.1，发起方同网段双网卡会把对端 IP 路由回本机（"发给自己"） | 已修复：发送期间临时把本机 AP 切到 192.168.200.1，发完恢复固定子网 |
 
 ---
 

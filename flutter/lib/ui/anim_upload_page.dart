@@ -25,6 +25,7 @@ class _AnimUploadPageState extends State<AnimUploadPage> {
   bool _intro = false;
   bool _cover = true;
   int _quality = 80;
+  int _fps = 24;
 
   List<img.Image> _images = [];
   bool _busy = false;
@@ -70,14 +71,13 @@ class _AnimUploadPageState extends State<AnimUploadPage> {
     final jpegs = _images
         .map((im) => encodeJpeg(im, quality: _quality))
         .toList(growable: false);
-    return buildMjpegContainer(jpegs);
+    return buildMjpegContainer(jpegs, fps: _fps);
   }
 
   Future<void> _upload() async {
     final name = _nameCtrl.text.trim();
     if (!isValidAnimName(name)) {
-      setState(() =>
-          _error = '目录名不合法：1-32 字符，不能含 / \\ 控制字符或 ..');
+      setState(() => _error = '目录名不合法：1-32 字符，不能含 / \\ 控制字符或 ..');
       return;
     }
     if (_images.isEmpty) {
@@ -171,6 +171,22 @@ class _AnimUploadPageState extends State<AnimUploadPage> {
                     Text('$_quality'),
                   ],
                 ),
+                Row(
+                  children: [
+                    const Text('帧率'),
+                    Expanded(
+                      child: Slider(
+                        value: _fps.toDouble(),
+                        min: 1,
+                        max: 60,
+                        divisions: 59,
+                        label: '$_fps fps',
+                        onChanged: (v) => setState(() => _fps = v.round()),
+                      ),
+                    ),
+                    Text('$_fps fps'),
+                  ],
+                ),
                 const SizedBox(height: 8),
                 if (_error != null)
                   Card(
@@ -194,7 +210,8 @@ class _AnimUploadPageState extends State<AnimUploadPage> {
                       ? const SizedBox(
                           width: 16,
                           height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2))
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
                       : const Icon(Icons.add_photo_alternate),
                   label: Text(_images.isEmpty ? '选择图片（可多选）' : '重新选择图片'),
                   onPressed: _busy ? null : _pick,
@@ -218,7 +235,9 @@ class _AnimUploadPageState extends State<AnimUploadPage> {
                   const SizedBox(height: 16),
                   FilledButton.icon(
                     icon: const Icon(Icons.cloud_upload),
-                    label: Text('上传到设备（${(_buildMjpeg().length / 1024).toStringAsFixed(0)} KB）'),
+                    label: Text(
+                      '上传到设备（${(_buildMjpeg().length / 1024).toStringAsFixed(0)} KB）',
+                    ),
                     onPressed: _upload,
                   ),
                 ],

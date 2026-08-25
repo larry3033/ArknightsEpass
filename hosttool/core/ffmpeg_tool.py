@@ -111,19 +111,26 @@ def extract_first_frame(video_path: str, out_path: str, ts: float = 0.0) -> str:
     return out_path
 
 
-def _build_vf(crop: Optional[Tuple[int, int, int, int]] = None,
-              fit: bool = True) -> str:
+def build_vf(crop: Optional[Tuple[int, int, int, int]] = None,
+             fit: bool = True) -> str:
     """
     构造 filter 串，输出 142x428。
     - crop=(w,h,x,y)：先裁框选区域，再缩放到 142x428
-    - fit=True 且无 crop：等比缩放 + 居中裁切（不畸变）
-    - 都不满足：直接拉伸缩放
+      （框选比例 == 142:428 时无变形；否则按比例差被拉伸，这是调用方的选择）
+    - fit=True 且无 crop：等比缩放铺满 + 居中裁切（cover，不畸变）
+    - 都不满足：直接拉伸缩放到 142x428
+
+    ⚠️ fit 分支必须用 force_original_aspect_ratio=**increase**（缩放到"铺满"，
+    两边都 ≥ 目标，再由 crop 裁掉多出的部分）。曾误用 decrease：那是"缩进框内"，
+    1920x1080 会先被缩成 142x80，紧接着 crop=142:428 要从 80 的高度里裁 428，
+    ffmpeg 直接报 -22 Invalid argument 且不产出任何帧 —— 所有横向视频在没有手动
+    框选时都会生成失败。
     """
     if crop:
         w, h, x, y = crop
         return f"crop={w}:{h}:{x}:{y},scale={TARGET_W}:{TARGET_H}"
     if fit:
-        return (f"scale={TARGET_W}:{TARGET_H}:force_original_aspect_ratio=decrease,"
+        return (f"scale={TARGET_W}:{TARGET_H}:force_original_aspect_ratio=increase,"
                 f"crop={TARGET_W}:{TARGET_H}")
     return f"scale={TARGET_W}:{TARGET_H}"
 
@@ -145,7 +152,7 @@ def extract_frames(video_path: str, out_dir: str,
     if not os.path.isdir(out_dir):
         os.makedirs(out_dir, exist_ok=True)
 
-    vf = _build_vf(crop, fit)
+    vf = build_vf(crop, fit)
     cmd = [ffmpeg, '-y']
     if start:
         cmd += ['-ss', f'{start:.3f}']

@@ -2,8 +2,8 @@
  * battery_widget.c - 电池状态图标（canvas 自绘电池 + "充电中"文字）
  *
  * 布局：白色电池壳 + 绿色电量填充 + 正极小头。
- * 3.7~4.2V：填充按电量增减；
- * >4.3V（充电）：左侧显示"充电中"，填充按脉冲动画上下起伏。
+ * 3.4~4.1V：填充按电量增减；
+ * >4.2V（充电）：左侧显示"充电中"，填充按脉冲动画上下起伏。
  * lv_timer 每 500ms 刷新一次，电压来自 battery_source。
  */
 #include "battery_widget.h"
@@ -59,7 +59,7 @@ static void pulse_cb(void *var, int32_t val)
 static void battery_redraw(void)
 {
     int  mv       = battery_source_get_voltage_mv();
-    bool charging = mv > 4300;
+    bool charging = mv > 4200;   /* 充电检测：满电 4.1V + 100mV 余量 */
 
     /* 充电状态变化：切换"充电中"文字 + 启动/停止脉冲动画 */
     if (charging != s_charging) {
@@ -85,7 +85,7 @@ static void battery_redraw(void)
     if (charging) {
         pct = (int)s_pulse;              /* 充电时脉冲起伏 */
     } else {
-        pct = (mv - 3700) * 100 / (4200 - 3700);
+        pct = (mv - 3400) * 100 / (4100 - 3400);   /* 3.4V=0%, 4.1V=100% */
         if (pct < 0) pct = 0;
         if (pct > 100) pct = 100;
     }

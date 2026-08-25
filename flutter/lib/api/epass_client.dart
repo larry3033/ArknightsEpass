@@ -65,19 +65,17 @@ class EpassClient {
   final http.Client _client;
   final Duration timeout;
 
-  EpassClient(this.baseUrl,
-      {http.Client? client, this.timeout = const Duration(seconds: 20)})
-      : _client = client ?? http.Client();
+  EpassClient(
+    this.baseUrl, {
+    http.Client? client,
+    this.timeout = const Duration(seconds: 20),
+  }) : _client = client ?? http.Client();
 
   Uri _uri(String path) => Uri.parse('$baseUrl$path');
 
   Map<String, dynamic> _parseBody(http.Response r) {
     if (r.statusCode < 200 || r.statusCode >= 300) {
-      throw EpassException(
-        '设备返回错误',
-        statusCode: r.statusCode,
-        body: r.body,
-      );
+      throw EpassException('设备返回错误', statusCode: r.statusCode, body: r.body);
     }
     try {
       return jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
@@ -104,11 +102,14 @@ class EpassClient {
     bool intro = false,
     Duration? timeout,
   }) async {
-    final path = '/api/anim/${Uri.encodeComponent(name)}?intro=${intro ? 1 : 0}';
+    final path =
+        '/api/anim/${Uri.encodeComponent(name)}?intro=${intro ? 1 : 0}';
     final r = await _client
-        .post(_uri(path),
-            headers: {'Content-Type': 'application/octet-stream'},
-            body: mjpeg)
+        .post(
+          _uri(path),
+          headers: {'Content-Type': 'application/octet-stream'},
+          body: mjpeg,
+        )
         .timeout(timeout ?? this.timeout);
     return _parseBody(r);
   }
@@ -116,9 +117,11 @@ class EpassClient {
   /// POST /api/friend.raw，body 必须恰好 121552 字节（142x428 RGB565 小端）。
   Future<Map<String, dynamic>> uploadFriendRaw(Uint8List raw) async {
     final r = await _client
-        .post(_uri('/api/friend.raw'),
-            headers: {'Content-Type': 'application/octet-stream'},
-            body: raw)
+        .post(
+          _uri('/api/friend.raw'),
+          headers: {'Content-Type': 'application/octet-stream'},
+          body: raw,
+        )
         .timeout(timeout);
     return _parseBody(r);
   }
@@ -130,9 +133,11 @@ class EpassClient {
     if (name != null && name.isNotEmpty) body['name'] = name;
     if (bio != null) body['bio'] = bio;
     final r = await _client
-        .post(_uri('/api/meta'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode(body))
+        .post(
+          _uri('/api/meta'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode(body),
+        )
         .timeout(timeout);
     return _parseBody(r);
   }

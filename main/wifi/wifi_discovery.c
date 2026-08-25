@@ -212,11 +212,18 @@ static void scan_task(void *arg)
                 if (s_callback) {
                     s_callback(&s_devices[i], false);
                 }
-                /* 交换移除 */
-                s_devices[i] = s_devices[--s_device_count];
-                /* 清理 RSSI 历史 */
-                memset(s_rssi_history[s_device_count], 0, sizeof(int8_t) * RSSI_WINDOW);
-                s_rssi_hist_idx[s_device_count] = 0;
+                /* 交换移除：末尾设备移到位置 i。
+                 * RSSI 历史也要跟着搬过来（末尾设备的滑动平均继续生效），
+                 * 并清末尾槽，否则下次新设备落到末尾槽时 rssi_smooth 的
+                 * "新设备"判断（idx==0 && history[0]==0）不成立，会把旧
+                 * 设备的 RSSI 混入新设备的滑动平均（前 2 轮距离估计被污染）。 */
+                int last = s_device_count - 1;
+                s_devices[i] = s_devices[last];
+                memcpy(s_rssi_history[i], s_rssi_history[last], sizeof(int8_t) * RSSI_WINDOW);
+                s_rssi_hist_idx[i] = s_rssi_hist_idx[last];
+                memset(s_rssi_history[last], 0, sizeof(int8_t) * RSSI_WINDOW);
+                s_rssi_hist_idx[last] = 0;
+                s_device_count = last;
             } else {
                 i++;
             }
@@ -460,19 +467,26 @@ esp_netif_t *wifi_discovery_get_sta_netif(void)
 
 void wifi_discovery_pause_scan(void)
 {
-    if (!s_inited) return;
+    if (!s_inited || !s_mutex) return;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
     if (++s_scan_pause_ref == 1) {
         esp_wifi_scan_stop();
     }
+    xSemaphoreGive(s_mutex);
 }
 
 void wifi_discovery_resume_scan(void)
 {
-    if (!s_inited) return;
-    if (s_scan_pause_ref <= 0) return;
+    if (!s_inited || !s_mutex) return;
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    if (s_scan_pause_ref <= 0) {
+        xSemaphoreGive(s_mutex);
+        return;
+    }
     if (--s_scan_pause_ref == 0) {
         if (s_scan_task) {
             xTaskNotifyGive(s_scan_task);
         }
     }
+    xSemaphoreGive(s_mutex);
 }

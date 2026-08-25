@@ -47,6 +47,7 @@ static const char *TAG = "bump";
 #define FILE_META_NAME    "meta.json"
 #define RAW_SIZE          121552       /* 142*428*2 */
 #define MAX_META_SIZE     32768
+#define MAX_UNKNOWN_FILE_SIZE (256 * 1024)   /* 未知文件跳过时的大小上限，防恶意对端 */
 #define TX_STACK          8192
 #define TX_PRIO           4
 #define SOCK_TIMEOUT_MS   10000
@@ -547,13 +548,21 @@ static void handle_receive(int fd)
         }
     }
 
-    /* 描述符收完后，按发送顺序读取各文件 payload */
+    /* 描述符收完后，按发送顺序读取各文件 payload。
+     * ⚠️ 每个文件 size 必须在 malloc 前校验上限，否则恶意对端可声明超大 size
+     * 触发大 malloc + 阻塞读，挂死唯一 worker 任务（碰一碰此后全程"忙碌中"）。 */
     for (int i = 0; i < file_count; i++) {
         const char *fname = descs[i].name;
         uint32_t fsize = descs[i].size;
 
         if (strcmp(fname, FILE_RAW_NAME) == 0) {
-            raw_buf = heap_caps_malloc(fsize ? fsize : 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            /* friend.raw 必须恰好 RAW_SIZE，提前校验避免无意义的大 malloc */
+            if (fsize != RAW_SIZE) {
+                ESP_LOGW(TAG, "rx bad raw size %u (expect %u)", (unsigned)fsize, (unsigned)RAW_SIZE);
+                set_status(BUMP_STATE_DONE_ERR, true, peer, "数据无效");
+                goto out;
+            }
+            raw_buf = heap_caps_malloc(fsize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             if (!raw_buf) { ESP_LOGW(TAG, "rx raw malloc fail size=%u", (unsigned)fsize); goto out; }
             if (!read_exact(fd, raw_buf, fsize)) { ESP_LOGW(TAG, "rx fail@raw errno=%d", errno); goto out; }
             ESP_LOGI(TAG, "rx raw read %u ok", (unsigned)fsize);
@@ -564,7 +573,11 @@ static void handle_receive(int fd)
             if (!read_exact(fd, meta_buf, fsize)) { ESP_LOGW(TAG, "rx fail@meta errno=%d", errno); goto out; }
             ESP_LOGI(TAG, "rx meta read %u ok", (unsigned)fsize);
         } else {
-            /* 未知文件：跳过 */
+            /* 未知文件：跳过，但限制大小防恶意对端 */
+            if (fsize > MAX_UNKNOWN_FILE_SIZE) {
+                ESP_LOGW(TAG, "rx unknown file too big %u", (unsigned)fsize);
+                goto out;
+            }
             uint8_t *tmp = malloc(fsize ? fsize : 1);
             if (!tmp) { ESP_LOGW(TAG, "rx skip malloc fail"); goto out; }
             if (!read_exact(fd, tmp, fsize)) { ESP_LOGW(TAG, "rx fail@skip errno=%d", errno); free(tmp); goto out; }

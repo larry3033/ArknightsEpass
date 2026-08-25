@@ -8,19 +8,22 @@ import 'package:image/image.dart' as img;
 import 'package:epass_app/util/image_convert.dart';
 
 void main() {
-  test('单帧 MJPEG 容器格式：u32 帧数 + u32 长度 + JPEG（小端）', () {
+  test('单帧 AVI/MJPEG 容器格式：RIFF + AVI + movi/00dc', () {
     final jpeg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x01]);
     final container = singleFrameMjpeg(jpeg);
-    expect(container.length, 4 + 4 + 6);
-    // frame_count = 1（小端）
-    expect(container[0], 0x01);
-    expect(container[1], 0x00);
-    expect(container[2], 0x00);
-    expect(container[3], 0x00);
-    // frame_len = 6（小端）
-    expect(container[4], 0x06);
-    // JPEG 数据原样
-    expect(container.sublist(8), jpeg);
+    expect(String.fromCharCodes(container.sublist(0, 4)), 'RIFF');
+    expect(String.fromCharCodes(container.sublist(8, 12)), 'AVI ');
+    expect(String.fromCharCodes(container.sublist(12, 16)), 'LIST');
+    expect(String.fromCharCodes(container.sublist(20, 24)), 'hdrl');
+    var movi = -1;
+    for (var i = 12; i + 4 <= container.length; i++) {
+      if (String.fromCharCodes(container.sublist(i, i + 4)) == 'movi') {
+        movi = i;
+        break;
+      }
+    }
+    expect(movi, greaterThan(0));
+    expect(String.fromCharCodes(container.sublist(movi + 4, movi + 8)), '00dc');
   });
 
   test('RGB565 小端字节序与字节数', () {

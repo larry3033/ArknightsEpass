@@ -13,7 +13,9 @@ class WifiService {
     if (!await WiFiForIoTPlugin.isEnabled()) {
       await WiFiForIoTPlugin.setEnabled(true);
     }
-    final can = await wscan.WiFiScan.instance.canStartScan(askPermissions: true);
+    final can = await wscan.WiFiScan.instance.canStartScan(
+      askPermissions: true,
+    );
     switch (can) {
       case wscan.CanStartScan.yes:
       case wscan.CanStartScan.noLocationPermissionRequired:
@@ -32,9 +34,7 @@ class WifiService {
     if (!started) throw Exception('WiFi 扫描失败');
 
     final nets = await wscan.WiFiScan.instance.getScannedResults();
-    final epass = nets
-        .where((n) => n.ssid.startsWith('epass-'))
-        .toList()
+    final epass = nets.where((n) => n.ssid.startsWith('epass-')).toList()
       ..sort((a, b) => b.level.compareTo(a.level));
     return epass;
   }

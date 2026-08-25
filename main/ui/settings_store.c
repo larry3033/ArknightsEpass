@@ -1,8 +1,8 @@
 /*
  * settings_store.c - NVS 配置持久化实现
  *
- * 写穿（write-through）策略：每次设置变更立即写入 NVS，无需 flush。
- * esp-idf 的 nvs_set_xxx 会自动提交到 flash。
+ * 写穿（write-through）策略：每次设置变更立即写入 NVS 并 commit 落盘。
+ * esp-idf 的 nvs_set_xxx 写缓存，nvs_commit 刷入 flash（保证掉电不丢）。
  */
 #include "settings_store.h"
 
@@ -34,6 +34,13 @@ static void save_i32(const char *key, int32_t val)
     esp_err_t err = nvs_set_i32(s_handle, key, val);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "nvs_set_i32(%s) failed: %s", key, esp_err_to_name(err));
+        return;
+    }
+    /* nvs_set_xxx 只写入缓存，必须 commit 才保证落盘 flash，
+     * 否则掉电窗口内最后一次设置会丢失。 */
+    err = nvs_commit(s_handle);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "nvs_commit(%s) failed: %s", key, esp_err_to_name(err));
     }
 }
 

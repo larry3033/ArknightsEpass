@@ -59,7 +59,10 @@ class _ConnectPageState extends State<ConnectPage> {
 
       await _wifi.bindToWifi();
       final client = EpassClient(kDeviceBaseUrl);
-      if (!await client.pingWithRetry(attempts: 8, gap: const Duration(milliseconds: 600))) {
+      if (!await client.pingWithRetry(
+        attempts: 8,
+        gap: const Duration(milliseconds: 600),
+      )) {
         throw Exception('设备无响应（$kDeviceBaseUrl），请确认设备已进入手机同步页');
       }
       client.dispose();
@@ -119,9 +122,7 @@ class _ConnectPageState extends State<ConnectPage> {
             Card(
               clipBehavior: Clip.antiAlias,
               child: Column(
-                children: [
-                  for (final n in _networks!) _networkTile(n),
-                ],
+                children: [for (final n in _networks!) _networkTile(n)],
               ),
             ),
           const SizedBox(height: 16),
@@ -141,10 +142,10 @@ class _ConnectPageState extends State<ConnectPage> {
     final bars = level >= -55
         ? 4
         : level >= -70
-            ? 3
-            : level >= -80
-                ? 2
-                : 1;
+        ? 3
+        : level >= -80
+        ? 2
+        : 1;
     return ListTile(
       leading: Icon(connecting ? Icons.sync : Icons.wifi, size: 32),
       title: Text(ssid),
@@ -154,10 +155,8 @@ class _ConnectPageState extends State<ConnectPage> {
         children: [
           ...List.generate(
             4,
-            (i) => Icon(
-              i < bars ? Icons.circle : Icons.circle_outlined,
-              size: 8,
-            ),
+            (i) =>
+                Icon(i < bars ? Icons.circle : Icons.circle_outlined, size: 8),
           ),
           const SizedBox(width: 8),
           if (connecting)

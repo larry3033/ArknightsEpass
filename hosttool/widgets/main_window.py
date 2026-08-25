@@ -28,4 +28,4 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(tabs)
 
         self.statusBar().showMessage(
-            '生成的文件放到 SD 卡：<动画目录名>/loop.mjpeg 与根目录 friend.raw')
+            '生成的文件放到 SD 卡：<动画目录名>/loop.avi 与根目录 friend.raw')

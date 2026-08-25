@@ -99,7 +99,8 @@ class _DeviceSettingsPageState extends State<DeviceSettingsPage> {
       builder: (ctx) => AlertDialog(
         title: const Text('设备名已修改'),
         content: Text(
-            '新设备名「$newName」需重启设备才生效。重启后热点会变为 epass-$newName，手机需重新连接。是否立即重启？'),
+          '新设备名「$newName」需重启设备才生效。重启后热点会变为 epass-$newName，手机需重新连接。是否立即重启？',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -128,11 +129,14 @@ class _DeviceSettingsPageState extends State<DeviceSettingsPage> {
                   controller: _nameCtrl,
                   maxLength: 24,
                   inputFormatters: [
-                    FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9._-]')),
+                    FilteringTextInputFormatter.allow(
+                      RegExp(r'[A-Za-z0-9._-]'),
+                    ),
                   ],
                   decoration: const InputDecoration(
                     labelText: '设备名',
-                    helperText: '仅字母/数字/._-（不支持中文，中文会被设备转成下划线），最多 24 字符；修改后需重启生效',
+                    helperText:
+                        '仅字母/数字/._-（不支持中文，中文会被设备转成下划线），最多 24 字符；修改后需重启生效',
                     border: OutlineInputBorder(),
                   ),
                 ),

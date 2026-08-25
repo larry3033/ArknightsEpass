@@ -102,9 +102,10 @@ static void adc_key_task(void *arg)
         esp_err_t err = adc_oneshot_read(s_adc_unit, s_adc_chan, &raw);
         epass_key_t k = (err == ESP_OK) ? map_adc_raw(raw) : stable;
 
-        /* 每秒打一次原始读数（INFO），诊断用；无键≈4095（已实测，阈值无需调整） */
+        /* 每秒打一次原始读数（DEBUG），诊断用；无键≈4095（已实测，阈值无需调整）。
+         * ⚠️ 勿用 INFO：持续刷屏会淹没 wifi/mjpeg 关键日志。 */
         if (err == ESP_OK && ++log_div % (1000 / EPASS_KEY_SAMPLE_MS) == 0) {
-            ESP_LOGI(TAG, "raw=%d", raw);
+            ESP_LOGD(TAG, "raw=%d", raw);
         }
 
         /* 去抖：连续 N 次相同才更新稳定值 */

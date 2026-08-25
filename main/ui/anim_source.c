@@ -2,17 +2,16 @@
  * anim_source.c - 动画组数据源（实机版）
  *
  * 动画来源有两种：
- *   1. flash 内嵌（EMBED_FILES intro.mjpeg + loop.mjpeg），仅 1 个默认条目
+ *   1. flash 内嵌（EMBED_FILES sintro.avi + sloop.avi），仅 1 个默认条目
  *   2. SD 卡文件 — anim_source_init() 扫描 /sd/ 子目录，自动发现动画
  *
  * Flash 约定：
- *   intro.mjpeg  → 入场动画（只播 1 次）
- *   loop.mjpeg   → 循环动画（无限循环）
+ *   sintro.avi  → 入场动画（只播 1 次）
+ *   sloop.avi   → 循环动画（无限循环）
  *
  * SD 卡扫描逻辑：
- *   遍历 /sd/ 一级子目录，若目录内存在 loop.mjpeg（或旧格式 test_anim.mjpeg）
- *   则视为一个动画条目（目录名 = 动画名）。
- *   若同时存在 intro.mjpeg 则作为入场动画。
+ *   遍历 /sd/ 一级子目录，若目录内存在 loop.avi 则视为一个动画条目
+ *   （目录名 = 动画名）。若同时存在 intro.avi 则作为入场动画。
  *
  * SD 卡由 sd_card 模块统一挂载（app_main 启动时挂载，永不卸载）。
  */
@@ -28,9 +27,8 @@
 
 static const char *TAG = "anim_src";
 
-#define SD_LOOP_FILE    "loop.mjpeg"
-#define SD_INTRO_FILE   "intro.mjpeg"
-#define SD_LEGACY_FILE  "test_anim.mjpeg"   /* 旧格式兼容：无 intro */
+#define SD_LOOP_FILE    "loop.avi"
+#define SD_INTRO_FILE   "intro.avi"
 #define MAX_SD_ANIMS    32
 
 /* ---- flash 默认条目（仅 1 个）---- */
@@ -54,20 +52,15 @@ static bool file_exists(const char *path)
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
-/** 在 dir_path 下查找循环文件：优先 loop.mjpeg，回退 test_anim.mjpeg */
+/** 在 dir_path 下查找循环文件：loop.avi */
 static bool find_loop_file(const char *dir_path, char *out, size_t out_size)
 {
     int n = snprintf(out, out_size, "%s/%s", dir_path, SD_LOOP_FILE);
     if (n < 0 || n >= (int)out_size) return false;
-    if (file_exists(out)) return true;
-
-    /* 回退旧格式 */
-    n = snprintf(out, out_size, "%s/%s", dir_path, SD_LEGACY_FILE);
-    if (n < 0 || n >= (int)out_size) return false;
     return file_exists(out);
 }
 
-/** 扫描 /sd/ 一级子目录，发现动画（loop.mjpeg 或 test_anim.mjpeg） */
+/** 扫描 /sd/ 一级子目录，发现动画（loop.avi） */
 static void scan_sd(void)
 {
     /* SD 卡由 app_main 统一挂载，此处直接扫描 */
@@ -96,7 +89,7 @@ static void scan_sd(void)
         struct stat dir_st;
         if (stat(dir_path, &dir_st) != 0 || !S_ISDIR(dir_st.st_mode)) continue;
 
-        /* 查找循环文件（loop.mjpeg 或 test_anim.mjpeg） */
+        /* 查找循环文件（loop.avi） */
         char loop_path[260];
         if (!find_loop_file(dir_path, loop_path, sizeof(loop_path))) continue;
 

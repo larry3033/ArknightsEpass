@@ -27,8 +27,8 @@
 static const char *TAG = "mjpeg";
 
 #define MJPEG_PLAYER_MAGIC     0x4D4A5047  /* "MJPG" — 结构体完整性校验 */
-#define MJPEG_TARGET_FPS       24
-#define MJPEG_FRAME_PERIOD_US  (1000000 / MJPEG_TARGET_FPS)
+#define MJPEG_DEFAULT_FPS      24          /* 源未声明 fps 时的默认值 */
+#define MJPEG_WDT_FEED_US      1000        /* 落后时的最小阻塞时长：喂 core1 IDLE 任务看门狗 */
 #define MJPEG_DEC_TASK_PRIO    10
 #define MJPEG_DEC_TASK_STACK   12288
 #define FRAME_RING             3        /* 帧缓冲环形数：解码/呈现解耦后的流水线深度 */
@@ -80,6 +80,49 @@ static void fps_timer_wake_cb(void *arg)
     portYIELD_FROM_ISR(hpw);
 }
 
+/* 用一次性 esp_timer 精确阻塞 us 微秒（us 精度，远优于 vTaskDelay 的 tick 分辨率）。
+ *
+ * 关键副作用：任务真正进入阻塞态，core1 的 IDLE 任务才有机会运行并喂任务看门狗。
+ * 解码任务 prio=10 常驻 core1，纯 yield（vTaskDelay(0)）不会切到 prio=0 的 IDLE。
+ *
+ * us <= 0 立即返回；定时器创建/启动失败时回退 vTaskDelay（tick 向上取整）。 */
+static void fps_limiter_sleep_us(fps_limiter_t *lim, int64_t us)
+{
+    if (us <= 0) return;
+
+    if (!lim->wake_task) {
+        lim->wake_task = xTaskGetCurrentTaskHandle();
+    }
+    if (!lim->wake_timer) {
+        esp_timer_create_args_t args = {
+            .callback = fps_timer_wake_cb,
+            .arg      = lim->wake_task,
+            .name     = "fps_wake",
+        };
+        if (esp_timer_create(&args, &lim->wake_timer) != ESP_OK) {
+            lim->wake_timer = NULL;   /* 创建失败显式清零，走 vTaskDelay 兜底 */
+        }
+    }
+
+    /* arm 之前清残留通知计数：走过 vTaskDelay 兜底分支后，上一轮定时器可能迟到才
+     * give，留下的计数会让下面的 take 立即返回（不阻塞 → 不喂看门狗）。
+     * 本任务的通知只由 fps_timer_wake_cb 使用，清空是安全的。
+     * ⚠️ 必须在 start_once 之前清：arm 之后再清会吃掉本轮的真通知，
+     *    随后 portMAX_DELAY 永久阻塞。 */
+    if (lim->wake_timer) {
+        ulTaskNotifyTake(pdTRUE, 0);
+    }
+
+    if (lim->wake_timer &&
+        esp_timer_start_once(lim->wake_timer, (uint64_t)us) == ESP_OK) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    } else {
+        /* 兜底：tick 向上取整睡，精度损失最多 1 tick */
+        const int64_t tick_us = (int64_t)portTICK_PERIOD_MS * 1000;
+        vTaskDelay((TickType_t)((us + tick_us - 1) / tick_us));
+    }
+}
+
 /* 帧呈现后调用：等待直到下一帧时间，或标记限速 */
 static void fps_limiter_wait(fps_limiter_t *lim)
 {
@@ -98,46 +141,24 @@ static void fps_limiter_wait(fps_limiter_t *lim)
     int64_t behind = now - lim->next_frame_time;
 
     if (behind > lim->frame_period_us) {
-        /* 落后超过 1 帧：标记限速，重置时钟防止追赶爆发。不 sleep，立即产出追赶。
-         * ⚠️ 原 vTaskDelay(1) 固定白睡 10ms，越落后越慢。 */
+        /* 落后超过 1 帧：标记限速，重置时钟防止追赶爆发，不等待立即产出追赶。
+         * ⚠️ 不能 vTaskDelay(1)：HZ=100 下那是最多 10ms 白睡，越落后越慢。
+         *    但也不能纯 yield：解码任务 prio=10 常驻 core1，IDLE1 永不运行会触发
+         *    任务看门狗。折中——精确阻塞 1ms 喂到狗，产出损失可忽略。 */
         lim->limited = true;
         lim->next_frame_time = now + lim->frame_period_us;
-        vTaskDelay(0);
+        fps_limiter_sleep_us(lim, MJPEG_WDT_FEED_US);
     } else if (behind > 0) {
-        /* 轻微落后（≤1 帧）：免 sleep，让出 CPU。
-         * ⚠️ 原 vTaskDelay(1) 固定睡 10ms，解码 42ms/帧时被拖成 52ms（~19fps）；
-         * 改 yield 让解码跑满真实速率。 */
+        /* 轻微落后（≤1 帧）：同上，最小阻塞喂看门狗后立刻继续解码。 */
         lim->limited = false;
-        vTaskDelay(0);
+        fps_limiter_sleep_us(lim, MJPEG_WDT_FEED_US);
     } else {
         /* 超前或准时：精确 sleep 到目标时刻。
          * ⚠️ vTaskDelay 只有 10ms 分辨率（HZ=100），24fps=41.67ms 无法表达，
          * 会把节奏量化成 40/50ms（25/20fps）。用一次性 esp_timer（us 精度）
          * 睡满剩余时间，代价仅一次 ISR 通知/帧。 */
         lim->limited = false;
-        int64_t remain = lim->next_frame_time - now;
-        if (remain > 0) {
-            if (!lim->wake_task) {
-                lim->wake_task = xTaskGetCurrentTaskHandle();
-            }
-            if (!lim->wake_timer) {
-                esp_timer_create_args_t args = {
-                    .callback = fps_timer_wake_cb,
-                    .arg      = lim->wake_task,
-                    .name     = "fps_wake",
-                };
-                if (esp_timer_create(&args, &lim->wake_timer) != ESP_OK) {
-                    lim->wake_timer = NULL;   /* 创建失败显式清零，走 vTaskDelay 兜底 */
-                }
-            }
-            if (lim->wake_timer &&
-                esp_timer_start_once(lim->wake_timer, (uint64_t)remain) == ESP_OK) {
-                ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-            } else {
-                /* 兜底：tick 向上取整睡，最多精度损失 <10ms */
-                vTaskDelay((TickType_t)((remain + 9999) / 10000));
-            }
-        }
+        fps_limiter_sleep_us(lim, lim->next_frame_time - now);
     }
 
     /* 记录本帧实际耗时（从 mark_start 到真正呈现后） */
@@ -174,6 +195,11 @@ struct mjpeg_player {
     volatile int present_idx;  /*!< 解码任务最新完成的帧缓冲索引（无锁交接） */
     volatile int last_presented; /*!< LVGL 已呈现的帧缓冲索引（present 定时器写/解码任务读） */
     lv_timer_t  *present_timer;  /*!< 呈现定时器（LVGL 上下文，负责换帧） */
+
+    /* 刷屏侧统计：实际呈现（换到 lv_image 并触发重绘）的帧数与节奏 */
+    uint32_t present_count;      /*!< 累计呈现帧数 */
+    int64_t  present_log_t0;     /*!< 上次呈现节奏日志的时间戳（us） */
+    int64_t  last_present_t;     /*!< 上次呈现的时刻（us），算单帧间隔用 */
 
     int          cover_x, cover_y, cover_w, cover_h; /*!< 不透明浮层矩形（屏幕坐标，w/h<=0=无覆盖） */
 };
@@ -245,6 +271,25 @@ static void mjpeg_present_timer_cb(lv_timer_t *t)
     lv_display_enable_invalidation(p->disp, true);
 
     mjpeg_invalidate_visible(p);
+
+    /* 刷屏侧实测：统计实际呈现帧率（区别于解码任务的 fps 日志）。
+     * 解码 30fps 只是后台产出，屏幕刷新率受 LVGL refr 周期 + SPI flush 限制。 */
+    p->present_count++;
+    int64_t now = esp_timer_get_time();
+    int64_t dt = now - p->last_present_t;
+    p->last_present_t = now;
+    if (p->present_log_t0 == 0) {
+        p->present_log_t0 = now;
+    } else if (now - p->present_log_t0 >= 1000000) {
+        int64_t span = now - p->present_log_t0;
+        float present_fps = (float)p->present_count * 1000000.0f / (float)span;
+        float last_dt_ms = (float)dt / 1000.0f;
+        ESP_LOGI(TAG, "PRESENT fps=%.1f count=%u last_dt=%.1fms (dec fps=%.1f)",
+                 present_fps, (unsigned)p->present_count, last_dt_ms,
+                 p->fps_lim.current_fps);
+        p->present_count = 0;
+        p->present_log_t0 = now;
+    }
 }
 
 esp_err_t mjpeg_player_start(mjpeg_player_t **player, lv_display_t *disp,
@@ -261,7 +306,8 @@ esp_err_t mjpeg_player_start(mjpeg_player_t **player, lv_display_t *disp,
         free(p);
         return ESP_ERR_NO_MEM;
     }
-    fps_limiter_init(&p->fps_lim, MJPEG_TARGET_FPS);
+    /* 默认 fps；player_task 打开源后会用源 fps 重新初始化 limiter */
+    fps_limiter_init(&p->fps_lim, MJPEG_DEFAULT_FPS);
     p->disp = disp;
     p->scr = scr;
     if (intro) {
@@ -275,6 +321,9 @@ esp_err_t mjpeg_player_start(mjpeg_player_t **player, lv_display_t *disp,
 
     if (xTaskCreatePinnedToCore(player_task, "mjpeg_dec", MJPEG_DEC_TASK_STACK, p,
                                 MJPEG_DEC_TASK_PRIO, &p->task, 1) != pdPASS) {
+        /* ⚠️ 此处不关 intro/loop 源：源的所有权只在返回 ESP_OK 时才转移给播放器，
+         * 失败一律由调用方 close（见 mjpeg_player.h 注释）。曾在这里补过 close，
+         * 结果与 ui/player.c 的失败分支重复调用 —— sd_close 无 NULL 守卫会崩。 */
         vSemaphoreDelete(p->cleanup_done);
         free(p);
         return ESP_ERR_NO_MEM;
@@ -449,25 +498,40 @@ static void player_task(void *arg)
         goto out;
     }
 
-    ESP_LOGI(TAG, "player_task: source loaded \"%s\", phase=%s",
-             cur->name ? cur->name : "?",
-             phase == PHASE_INTRO ? "INTRO" : "LOOP");
+    /* 源已 open，fps 字段有效。用源 fps 重新初始化 limiter（覆盖 mjpeg_player_start
+     * 里的默认 24fps），支持 24/30fps 等不同源帧率。源未声明时回退默认。 */
+    {
+        uint32_t src_fps = cur->fps ? cur->fps : MJPEG_DEFAULT_FPS;
+        fps_limiter_init(&p->fps_lim, src_fps);
+        ESP_LOGI(TAG, "player_task: source loaded \"%s\", phase=%s, fps=%u",
+                 cur->name ? cur->name : "?",
+                 phase == PHASE_INTRO ? "INTRO" : "LOOP", src_fps);
+    }
 
     /* 创建全屏 image（LVGL 锁内），移到父级最底层确保 label/catcher 在上 */
     lvgl_port_lock(0);
+    /* 首帧解码完成前先显示黑帧（buf[0] 刚分配未初始化，直接当 src 会闪乱码） */
+    memset(p->buf[0], 0, p->frame_w * p->frame_h * 2);
     p->img = lv_image_create(p->scr);
     lv_image_set_src(p->img, &p->dsc[0]);
     lv_obj_set_size(p->img, p->frame_w, p->frame_h);
     lv_obj_set_pos(p->img, 0, 0);
     lv_obj_move_background(p->img);   /* 移到视频容器子对象最底层，让 label 可见 */
 
-    /* 呈现定时器：在 LVGL 任务里取最新帧换 src + invalidate。
-     * 周期设为目标帧间隔一半，保证新帧尽快被呈现（显示刷新率另由
-     * lv_display_set_refr_period 控制）。解码任务自此不再碰 LVGL。 */
-    p->present_idx = 0;
-    p->last_presented = -1;   /* 首帧解码完成后须重新呈现（img 初始 src 为 dsc[0]，内容未就绪） */
-    p->present_timer = lv_timer_create(mjpeg_present_timer_cb,
-                                       (MJPEG_FRAME_PERIOD_US / 1000) / 2, p);
+    /* 呈现侧初始化：present_idx 初始 -1 等解码任务发布首帧才呈现，避免首帧花屏。
+     * present timer 周期固定 5ms（远小于任何视频帧间隔），保证解码产出新帧后尽早
+     * 被 present_timer_cb 取走（set_src + invalidate），然后由 LVGL refr timer
+     * （周期 lv_display_set_refr_period=20ms）和 SPI flush 完成实际刷屏。
+     * 解码任务从此不再碰 LVGL。 */
+    p->present_idx = -1;
+    p->last_presented = -1;
+    /* present timer 周期：取远小于帧间隔的值，保证解码新帧尽早被标脏。
+     * ⚠️ LVGL 定时器实际触发节奏受 lv_timer_handler 轮询主导（refr 周期 ~20ms），
+     * present 周期设再小也只是"尽早检查"，真正刷屏节奏由 refr + SPI flush 决定。
+     * 这里设 5ms 只是让 present 尽可能及时，避免 present 周期本身引入额外延迟。 */
+    uint32_t src_fps = cur->fps ? cur->fps : MJPEG_DEFAULT_FPS;
+    (void)src_fps;
+    p->present_timer = lv_timer_create(mjpeg_present_timer_cb, 5, p);
     if (!p->present_timer) {
         ESP_LOGE(TAG, "present timer create failed");
     }
@@ -511,6 +575,12 @@ static void player_task(void *arg)
                 if (player_load_source(p, dec, cur) != ESP_OK) {
                     ESP_LOGE(TAG, "load loop source failed");
                     break;
+                }
+                /* 切到 loop 后用其 fps 重新初始化 limiter（intro/loop fps 可能不同） */
+                {
+                    uint32_t loop_fps = cur->fps ? cur->fps : MJPEG_DEFAULT_FPS;
+                    fps_limiter_init(&p->fps_lim, loop_fps);
+                    ESP_LOGI(TAG, "switched to loop, fps=%u", loop_fps);
                 }
                 phase = PHASE_LOOP;
                 continue;

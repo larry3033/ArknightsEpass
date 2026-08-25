@@ -29,7 +29,7 @@
 static const char *TAG = "ui_player";
 
 #define INTRO_MS       800         /* 开机黑屏淡出时长 */
-#define LOW_BATT_MV    3725        /* 5%：3.7 + 0.05*0.5 = 3.725V */
+#define LOW_BATT_MV    3435        /* 5%：3.4 + 0.05*0.7 = 3.435V（范围 3.4~4.1V） */
 
 static lv_display_t   *s_disp          = NULL;
 static lv_obj_t       *s_video_container = NULL;
@@ -145,11 +145,18 @@ static esp_err_t init_source(mjpeg_source_t *src, const char *path)
 {
     if (!path) return ESP_ERR_INVALID_ARG;
     if (is_sd_path(path)) {
-        return mjpeg_source_sd_init(src, path);
+#if CONFIG_EPASS_MJPEG_SOURCE_SD
+        return avi_source_sd_init(src, path);
+#else
+        /* Kconfig 默认 n（SD 卡电路未验证）。全新克隆构建不链接 avi_source_sd.c
+         * 的实现体，此处返回错误避免 undefined reference。 */
+        ESP_LOGE(TAG, "SD source disabled in Kconfig (CONFIG_EPASS_MJPEG_SOURCE_SD=n)");
+        return ESP_ERR_NOT_SUPPORTED;
+#endif
     } else if (strcmp(path, "flash_intro") == 0) {
-        return mjpeg_source_flash_init_intro(src);
+        return avi_source_flash_init_intro(src);
     } else {
-        return mjpeg_source_flash_init(src);
+        return avi_source_flash_init_loop(src);
     }
 }
 
@@ -193,6 +200,9 @@ static void start_playback(int idx)
 
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "mjpeg_player_start failed: %s", esp_err_to_name(err));
+        /* 关闭已初始化的源上下文避免泄漏 */
+        if (intro_path) intro.close(&intro);
+        loop.close(&loop);
         s_player = NULL;
     } else {
         ESP_LOGI(TAG, "playback started OK: idx=%d", idx);
@@ -298,7 +308,7 @@ static void charge_box_hide(void)
 static void charge_timer_cb(lv_timer_t *t)
 {
     LV_UNUSED(t);
-    bool charging = battery_source_get_voltage_mv() > 4300;
+    bool charging = battery_source_get_voltage_mv() > 4200;   /* 满电 4.1V + 100mV 余量 */
 
     /* 进入充电沿：显示提示框，记录时间戳 */
     if (charging && !s_charge_prev) {
@@ -369,7 +379,7 @@ static void low_batt_timer_cb(lv_timer_t *t)
 {
     LV_UNUSED(t);
     int mv = battery_source_get_voltage_mv();
-    if (mv > 4300)          low_box_hide();   /* 充电开始 → 立即关闭 */
+    if (mv > 4200)          low_box_hide();   /* 充电开始 → 立即关闭 */
     else if (mv < LOW_BATT_MV) low_box_show(); /* <5% → 显示并闪烁 */
     else                    low_box_hide();
 }

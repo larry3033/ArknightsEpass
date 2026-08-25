@@ -722,7 +722,7 @@ static void build_sub_settings(void)
 
 #define FRIEND_INDICATOR_COUNT 2
 #define FRIEND_DIST_COUNT      3
-#define FRIEND_DEV_ITEM_COUNT  5
+#define FRIEND_SETTING_COUNT   4
 #define MAX_FRIEND_DEVICE_LABELS 8
 
 static const char *s_friend_indicator_names[] = {"圆点", "箭头"};
@@ -733,7 +733,7 @@ static const char *s_friend_color_names[] = {"绿色", "红色", "蓝色", "橙�
 static int         s_friend_color_idx = 0;
 static bool        s_friend_discovery_on = false;
 
-static lv_obj_t   *s_friend_items[FRIEND_DEV_ITEM_COUNT];
+static lv_obj_t   *s_friend_items[FRIEND_SETTING_COUNT];
 static lv_obj_t   *s_friend_dev_header = NULL;
 static lv_obj_t   *s_friend_dev_labels[MAX_FRIEND_DEVICE_LABELS];
 static lv_timer_t *s_friend_refresh_timer = NULL;
@@ -869,9 +869,6 @@ static void friend_discovery_item_cb(lv_event_t *e)
     }
 }
 
-#define FRIEND_RAW_W  142
-#define FRIEND_RAW_H  428
-
 /* ---- 手机同步：WiFi 热点 + HTTP 内容管理 ---- */
 
 static void psync_timer_cb(lv_timer_t *t)
@@ -976,7 +973,7 @@ static void build_sub_friend_discovery(void)
     lv_obj_set_style_pad_row(list, 2, 0);
 
     /* 4 个设置项：指示样式 / 触发距离 / 颜色 / 发现开关 */
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < FRIEND_SETTING_COUNT; i++) {
         lv_obj_t *it = make_item(list, "");
         lv_obj_set_size(it, SUB_W - 8, ANIM_ITEM_H);
         lv_obj_set_user_data(it, (void *)(intptr_t)i);
@@ -1026,7 +1023,7 @@ static void build_sub_friend_discovery(void)
         }
         if (s_friend_refresh_timer) lv_timer_resume(s_friend_refresh_timer);
     }
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < FRIEND_SETTING_COUNT; i++) {
         if (s_friend_items[i]) friend_discovery_update_label(s_friend_items[i]);
     }
 
@@ -1104,6 +1101,17 @@ static void build_sub_friend_image(void)
     }
 
     s_friend_dsc = lv_malloc(sizeof(lv_image_dsc_t));
+    if (!s_friend_dsc) {
+        ESP_LOGW("menu", "friend.raw dsc alloc failed");
+        heap_caps_free(s_friend_pixels);
+        s_friend_pixels = NULL;
+        lv_obj_t *d = lv_label_create(p);
+        lv_label_set_text(d, "(内存不足)");
+        lv_obj_set_style_text_color(d, lv_color_hex(COL_DIM), 0);
+        lv_obj_set_style_text_font(d, s_font_small, 0);
+        lv_obj_center(d);
+        goto catcher;
+    }
     memset(s_friend_dsc, 0, sizeof(*s_friend_dsc));
     s_friend_dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
     s_friend_dsc->header.cf = LV_COLOR_FORMAT_RGB565;

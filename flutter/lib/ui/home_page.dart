@@ -6,6 +6,7 @@ import 'anim_upload_page.dart';
 import 'connect_page.dart';
 import 'device_settings_page.dart';
 import 'friend_upload_page.dart';
+import 'raw_restore_page.dart';
 
 /// 首页：连接设备 + 状态总览 + 功能入口。
 class HomePage extends StatefulWidget {
@@ -136,10 +137,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _push(Widget page) async {
     if (_client == null) return;
-    await Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => page),
-    );
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => page));
     _refresh();
   }
 
@@ -205,16 +203,24 @@ class _HomePageState extends State<HomePage> {
               ],
             ),
             const SizedBox(height: 8),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.restore),
+              label: const Text('raw 还原与导出'),
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const RawRestorePage()),
+              ),
+            ),
+            const SizedBox(height: 8),
             Row(
               children: [
                 Expanded(
                   child: OutlinedButton.icon(
                     icon: const Icon(Icons.settings),
                     label: const Text('设备设置'),
-                    onPressed: () => _push(DeviceSettingsPage(
-                      client: _client!,
-                      status: _status!,
-                    )),
+                    onPressed: () => _push(
+                      DeviceSettingsPage(client: _client!, status: _status!),
+                    ),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -285,13 +291,17 @@ class _HomePageState extends State<HomePage> {
               children: [
                 const Icon(Icons.badge),
                 const SizedBox(width: 8),
-                Text(s.deviceName.isEmpty ? '（未命名）' : s.deviceName,
-                    style: Theme.of(context).textTheme.titleLarge),
+                Text(
+                  s.deviceName.isEmpty ? '（未命名）' : s.deviceName,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
                 const Spacer(),
                 const Icon(Icons.wifi, size: 16),
                 const SizedBox(width: 4),
-                Text(_baseUrl!.replaceFirst('http://', ''),
-                    style: Theme.of(context).textTheme.bodySmall),
+                Text(
+                  _baseUrl!.replaceFirst('http://', ''),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
               ],
             ),
             if (s.bio.isNotEmpty) ...[
@@ -301,8 +311,10 @@ class _HomePageState extends State<HomePage> {
             const SizedBox(height: 12),
             Row(
               children: [
-                _chip(s.sdMounted ? 'SD 已挂载' : 'SD 未挂载',
-                    color: s.sdMounted ? null : Colors.orange),
+                _chip(
+                  s.sdMounted ? 'SD 已挂载' : 'SD 未挂载',
+                  color: s.sdMounted ? null : Colors.orange,
+                ),
                 const SizedBox(width: 8),
                 _chip(s.hasFriendRaw ? '已有扩列图' : '无扩列图'),
               ],
@@ -333,8 +345,10 @@ class _HomePageState extends State<HomePage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('动画列表（${anims.length}）',
-                style: Theme.of(context).textTheme.titleMedium),
+            Text(
+              '动画列表（${anims.length}）',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
             const SizedBox(height: 8),
             if (anims.isEmpty)
               const Text('暂无动画')

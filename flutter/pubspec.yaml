@@ -40,6 +40,7 @@ dependencies:
   image: ^4.3.0
   # 从相册/相机选取图片
   image_picker: ^1.1.2
+  file_picker: ^8.1.7
   # WiFi 扫描/连接（Android）
   wifi_iot: ^0.3.19
   wifi_scan: ^0.4.0

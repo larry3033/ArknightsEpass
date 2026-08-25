@@ -1,17 +1,20 @@
 """
-MJPEG 预览 widget：逐帧解码显示（QTimer 步进，Pillow 解码，smooth 缩放）。
+AVI(MJPEG) 预览 widget：逐帧解码显示（QTimer 步进，Pillow 解码，smooth 缩放）。
 
-加载时把整个容器读入内存（动画一般 <10MB），逐帧 Pillow 解码为
-QImage。适合 142×428 的小尺寸动画预览。
+帧率**从容器 avih 读取**，与固件 avi_source_*.c 的取值一致（含整数四舍五入），
+这样预览的播放速度就是设备上的实际速度。
 """
 import os
-import struct
 import sys
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPainter, QColor
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
                                QLabel, QSlider)
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from core import avi_inspect
 
 try:
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -21,12 +24,12 @@ except Exception:
 MAX_LOAD_BYTES = 128 * 1024 * 1024  # 内存加载上限
 
 
-class MjpegPreview(QWidget):
+class AviPreview(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._frames: list[bytes] = []
         self._idx = 0
-        self._fps = 24.0
+        self._fps = float(avi_inspect.DEFAULT_FPS)
         self._playing = False
         self._last_qimage = None
 
@@ -61,49 +64,48 @@ class MjpegPreview(QWidget):
         self._timer.timeout.connect(self._tick)
 
     # ---- 加载 ----
-    def load(self, path: str, fps: float | None = None) -> bool:
-        """加载 MJPEG 容器。返回是否成功。"""
-        size = os.path.getsize(path)
+    def load(self, path: str) -> bool:
+        """加载 AVI 容器（帧率取自容器 avih）。返回是否成功。"""
+        try:
+            size = os.path.getsize(path)
+        except OSError as e:
+            self._set_status(f'读取失败: {e}')
+            return False
         if size > MAX_LOAD_BYTES:
             self._set_status(f'文件过大 ({size/1024/1024:.0f} MB)，超出预览上限')
             return False
+
         try:
-            data = open(path, 'rb').read()
-            fc = struct.unpack('<I', data[:4])[0]
-            frames, off = [], 4
-            for _ in range(fc):
-                if off + 4 > len(data):
-                    self._set_status('容器截断，无法预览')
-                    return False
-                flen = struct.unpack('<I', data[off:off + 4])[0]
-                off += 4
-                if off + flen > len(data):
-                    self._set_status('容器截断，无法预览')
-                    return False
-                frames.append(data[off:off + flen])
-                off += flen
-        except (OSError, struct.error):
-            self._set_status('读取失败')
+            frames, info = avi_inspect.read_frames(path)
+        except (OSError, ValueError, avi_inspect.AviParseError) as e:
+            self._set_status(f'解析失败: {e}')
+            return False
+
+        if not frames:
+            errs = '; '.join(info['errors']) or '容器内无视频帧'
+            self._set_status(f'无法预览: {errs}')
+            self._frames = []
+            self.play_btn.setEnabled(False)
+            self.canvas.set_image(None)
             return False
 
         self._frames = frames
         self._idx = 0
         self._last_qimage = None
-        if fps:
-            self._fps = float(fps)
+        # 与设备一致：用 avih 取整后的 fps 播放
+        self._fps = float(info['device_fps'] or avi_inspect.DEFAULT_FPS)
         self._playing = False
+        self._timer.stop()
         self.play_btn.setText('▶ 播放')
-        self.play_btn.setEnabled(len(frames) > 0)
+        self.play_btn.setEnabled(True)
         self.pos_slider.setRange(0, max(0, len(frames) - 1))
         self.pos_slider.setValue(0)
-        self._set_status(f'{len(frames)} 帧, {self._fps:g} fps')
         self._render()
         return True
 
     def _decode(self, idx: int):
         from core.jpeg import jpeg_bytes_to_qimage
-        q = jpeg_bytes_to_qimage(self._frames[idx])
-        return q
+        return jpeg_bytes_to_qimage(self._frames[idx])
 
     def _render(self):
         if not self._frames:
@@ -126,7 +128,7 @@ class MjpegPreview(QWidget):
         self._playing = not self._playing
         self.play_btn.setText('⏸ 暂停' if self._playing else '▶ 播放')
         if self._playing:
-            self._timer.start(int(1000 / self._fps))
+            self._timer.start(max(1, int(round(1000 / self._fps))))
         else:
             self._timer.stop()
 

@@ -15,10 +15,10 @@
  *       "animations":["开机默认","动画1",...] }
  *
  * POST /api/anim/<目录名>?intro=0|1
- *   body = MJPEG 容器原始字节（u32 帧数 + 每帧 u32 长度 + baseline JPEG，小端）。
- *   写入 /sd/<目录名>/{loop,intro}.mjpeg。目录名须 percent-encoded（支持 UTF-8）。
- *   intro=1 时写入 intro.mjpeg，否则 loop.mjpeg。上传后自动重新扫描动画列表。
- *   校验：MJPEG 帧数须在 1..65535，否则 400 并删除文件。
+ *   body = AVI 容器原始字节（RIFF/AVI，MJPEG 编码）。
+ *   写入 /sd/<目录名>/{loop,intro}.avi。目录名须 percent-encoded（支持 UTF-8）。
+ *   intro=1 时写入 intro.avi，否则 loop.avi。上传后自动重新扫描动画列表。
+ *   校验：文件需以 RIFF/AVI 开头，否则 400 并删除文件。
  *   响应：{"ok":true,"name":"..","intro":false}
  *
  * POST /api/friend.raw
@@ -177,8 +177,11 @@ static esp_err_t meta_save(const char *name, const char *bio)
     }
 
     char *out = cJSON_PrintUnformatted(root);
+    if (!out) {
+        cJSON_Delete(root);
+        return ESP_ERR_NO_MEM;
+    }
     cJSON_Delete(root);
-    if (!out) return ESP_ERR_NO_MEM;
 
     esp_err_t err = ESP_OK;
     f = fopen("/sd/meta.json", "wb");
@@ -274,7 +277,7 @@ static esp_err_t h_upload_anim(httpd_req_t *req)
     }
     char file_path[128];
     snprintf(file_path, sizeof(file_path), "%s/%s",
-             dir_path, intro ? "intro.mjpeg" : "loop.mjpeg");
+             dir_path, intro ? "intro.avi" : "loop.avi");
 
     FILE *f = fopen(file_path, "wb");
     if (!f) {
@@ -297,16 +300,17 @@ static esp_err_t h_upload_anim(httpd_req_t *req)
         return ESP_FAIL;
     }
 
-    /* 校验 MJPEG 容器头：u32 帧数须在 1..65535，否则删除 */
-    uint32_t fc = 0;
+    /* 校验 AVI 头：RIFF + 'AVI ' 类型，否则删除 */
+    uint8_t hdr[12] = {0};
     f = fopen(file_path, "rb");
     if (f) {
-        fread(&fc, 1, 4, f);
+        size_t rd = fread(hdr, 1, sizeof(hdr), f);
         fclose(f);
+        if (rd < sizeof(hdr)) memset(hdr, 0, sizeof(hdr));  /* 文件过短，视为无效 */
     }
-    if (fc < 1 || fc > 65535) {
+    if (memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "AVI ", 4) != 0) {
         remove(file_path);
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "not a valid mjpeg container");
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "not a valid AVI (MJPEG) file");
         return ESP_FAIL;
     }
 
@@ -390,6 +394,7 @@ static esp_err_t h_meta(httpd_req_t *req)
     }
     char name[32] = "";
     char bio[128] = "";
+    bool bio_present = false;
     cJSON *it = cJSON_GetObjectItem(j, "name");
     if (it && cJSON_IsString(it) && it->valuestring) {
         strncpy(name, it->valuestring, sizeof(name) - 1);
@@ -397,10 +402,11 @@ static esp_err_t h_meta(httpd_req_t *req)
     it = cJSON_GetObjectItem(j, "bio");
     if (it && cJSON_IsString(it) && it->valuestring) {
         strncpy(bio, it->valuestring, sizeof(bio) - 1);
+        bio_present = true;
     }
     cJSON_Delete(j);
 
-    if (!name[0] && !bio[0]) {
+    if (!name[0] && !bio_present) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "need name or bio");
         return ESP_FAIL;
     }
@@ -411,11 +417,15 @@ static esp_err_t h_meta(httpd_req_t *req)
         if (strcmp(name, wifi_discovery_get_my_name()) != 0) name_changed = true;
     }
 
-    if (meta_save(name[0] ? name : NULL, bio[0] ? bio : NULL) != ESP_OK) {
+    if (meta_save(name[0] ? name : NULL, bio_present ? bio : NULL) != ESP_OK) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "meta save failed");
         return ESP_FAIL;
     }
-    if (bio[0]) strncpy(s_bio, bio, sizeof(s_bio) - 1);
+    if (bio_present) {
+        /* 同步更新内存缓存，包括传入空字符串清空 bio */
+        strncpy(s_bio, bio, sizeof(s_bio) - 1);
+        s_bio[sizeof(s_bio) - 1] = '\0';
+    }
     ESP_LOGI(TAG, "meta updated: name=%s bio=%s (reboot=%d)", name, bio, name_changed);
 
     cJSON *root = cJSON_CreateObject();

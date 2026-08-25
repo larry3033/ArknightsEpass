@@ -1,5 +1,5 @@
 """
-动画制作页：视频（含画面框选）或图片序列 -> MJPEG 容器。
+动画制作页：视频（含画面框选）或图片序列 -> AVI(MJPEG) 容器。
 
 生成逻辑跑在后台线程，避免 UI 冻结；signal 回传进度/结果。
 """
@@ -9,7 +9,7 @@ import sys
 import tempfile
 import threading
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
                                QPushButton, QLabel, QLineEdit, QFileDialog,
                                QSpinBox, QDoubleSpinBox, QComboBox, QProgressBar,
@@ -17,12 +17,12 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core import ffmpeg_tool, mjpeg_packer, mjpeg_inspect
+from core import ffmpeg_tool, avi_packer
 from widgets.crop_selector import CropSelector
-from widgets.mjpeg_preview import MjpegPreview
+from widgets.avi_preview import AviPreview
 
 DEFAULT_ANIM_NAME = '动画1'
-PATH_LIMIT = 127  # /sd/<名>/loop.mjpeg 全路径字节上限（mjpeg_source_sd.c ctx->path[128]）
+PATH_LIMIT = avi_packer.PATH_LIMIT  # /sd/<名>/loop.avi 全路径字节上限
 
 
 class _GenerateWorker(QObject):
@@ -31,59 +31,65 @@ class _GenerateWorker(QObject):
     stage = Signal(str)
 
     def run(self, params: dict):
+        tmp = None
         try:
             tmp = tempfile.mkdtemp(prefix='epass_anim_')
+            tmp_out = os.path.join(tmp, '_packed.avi')
+
             if params['mode'] == 'video':
-                self.stage.emit('ffmpeg 抽帧中…')
-                ffmpeg_tool.extract_frames(
-                    params['video'], tmp,
+                self.stage.emit('ffmpeg 编码 AVI（裁切/缩放/MJPEG）…')
+                compat = avi_packer.video_to_avi(
+                    params['video'], tmp_out,
                     start=params['start'] or None,
                     duration=params['duration'] or None,
                     fps=params['fps'], q=params['q'],
-                    crop=params['crop'], fit=not params['crop'],
-                    max_frames=None)
-                frames_dir = tmp
+                    crop=params['crop'], fit=not params['crop'])
             else:
-                frames_dir = params['frames_dir']
-
-            self.stage.emit('打包 MJPEG 容器…')
-            tmp_out = os.path.join(tmp, '_packed.mjpeg')
-            stats = mjpeg_packer.pack_frames(frames_dir, tmp_out, strict=True)
-            compat = mjpeg_inspect.check_compat(tmp_out)
-            if not compat['ok']:
-                raise mjpeg_packer.PackError(
-                    '板载兼容性校验失败：\n  ' + '\n  '.join(compat['problems']))
-            stats['compat'] = compat['info']
+                self.stage.emit('封装 JPEG 序列为 AVI（无损，不重编码）…')
+                compat = avi_packer.frames_to_avi(
+                    params['frames_dir'], tmp_out, fps=params['fps'])
 
             dest_dir = os.path.join(params['output_dir'], params['anim_name'])
             os.makedirs(dest_dir, exist_ok=True)
             dest = os.path.join(dest_dir, params['file_name'])
-            shutil.copy(tmp_out, dest)
-            stats['dest'] = dest
+            shutil.copyfile(tmp_out, dest)
 
-            if os.path.isdir(tmp):
-                shutil.rmtree(tmp, ignore_errors=True)
-            self.done.emit(stats)
+            parsed = compat['parsed']
+            self.done.emit({
+                'dest': dest,
+                'frames': len(parsed['frames']),
+                'total_bytes': parsed['size'],
+                'device_fps': parsed['device_fps'],
+                'compat': compat['info'],
+                'warnings': compat['warnings'],
+            })
         except Exception as e:  # noqa: BLE001
-            try:
-                if os.path.isdir(tmp):
-                    shutil.rmtree(tmp, ignore_errors=True)
-            except Exception:
-                pass
             self.failed.emit(str(e))
+        finally:
+            if tmp and os.path.isdir(tmp):
+                shutil.rmtree(tmp, ignore_errors=True)
 
 
 class AnimTab(QWidget):
-    firstFrameReady = Signal(object)   # QImage
+    firstFrameReady = Signal(object, bool, int)   # (QImage, keep_box, req_id)
     firstFrameError = Signal(str)
+
+    _Q_TIP = ('mjpeg 量化（1 最好文件大，31 最差文件小）。'
+              '若提示单帧超 64KB，调大此值')
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._first_frame_path = None
         self._video_probe = None
         self._busy = False
+        self._frame_req = 0            # 抽帧请求序号，用于丢弃乱序返回的旧结果
         self.firstFrameReady.connect(self.setFirstFrame)
         self.firstFrameError.connect(self.setFirstFrameError)
+
+        # 「开始(秒)」防抖：连续调节时只在停手 300ms 后抽一帧
+        self._frame_timer = QTimer(self)
+        self._frame_timer.setSingleShot(True)
+        self._frame_timer.timeout.connect(self._reload_crop_frame)
 
         root = QHBoxLayout(self)
         root.setSpacing(12)
@@ -133,9 +139,9 @@ class AnimTab(QWidget):
         self.src_info.setStyleSheet('color:#888;')
         left.addWidget(self.src_info)
 
-        # 画面框选
+        # 画面框选（含 142×428 实时预览）
         self.crop_selector = CropSelector(self)
-        self.crop_selector.setMinimumHeight(220)
+        self.crop_selector.setMinimumHeight(300)
         left.addWidget(self.crop_selector, 1)
 
         # 参数网格
@@ -148,12 +154,14 @@ class AnimTab(QWidget):
         self.q_spin = QSpinBox()
         self.q_spin.setRange(1, 31)
         self.q_spin.setValue(7)
-        self.q_spin.setToolTip('质量（1 最好文件大，31 最差文件小）。若单帧超 64KB 需调大')
+        self.q_spin.setToolTip(self._Q_TIP)
         self.start_spin = QDoubleSpinBox()
         self.start_spin.setRange(0, 99999)
         self.start_spin.setValue(0)
         self.start_spin.setSingleStep(0.5)
         self.start_spin.setDecimals(1)
+        self.start_spin.setToolTip('框选画面会跟着跳到这一时刻，避免拿第 0 帧框后面的内容')
+        self.start_spin.valueChanged.connect(self._on_start_changed)
         self.dur_spin = QDoubleSpinBox()
         self.dur_spin.setRange(0, 99999)
         self.dur_spin.setValue(0)
@@ -187,14 +195,15 @@ class AnimTab(QWidget):
         out_lay.addLayout(out_dir_row, 0, 1)
 
         self.anim_name_edit = QLineEdit(DEFAULT_ANIM_NAME)
-        self.anim_name_edit.setToolTip('目录名 = 菜单显示名；/sd/<名>/loop.mjpeg 全路径需 ≤127 字节')
+        self.anim_name_edit.setToolTip('目录名 = 菜单显示名；/sd/<名>/loop.avi 全路径需 ≤127 字节')
         self.anim_name_edit.textChanged.connect(self._update_dest_preview)
         out_lay.addWidget(QLabel('动画目录名'), 1, 0)
         out_lay.addWidget(self.anim_name_edit, 1, 1)
 
         self.file_type = QComboBox()
-        self.file_type.addItem('loop.mjpeg（循环动画）', 'loop.mjpeg')
-        self.file_type.addItem('intro.mjpeg（入场动画，播 1 次后切 loop）', 'intro.mjpeg')
+        self.file_type.addItem('loop.avi（循环动画）', avi_packer.LOOP_NAME)
+        self.file_type.addItem('intro.avi（入场动画，播 1 次后切 loop）',
+                               avi_packer.INTRO_NAME)
         self.file_type.currentIndexChanged.connect(self._update_dest_preview)
         out_lay.addWidget(QLabel('文件类型'), 2, 0)
         out_lay.addWidget(self.file_type, 2, 1)
@@ -231,7 +240,7 @@ class AnimTab(QWidget):
         preview_title = QLabel('生成结果预览')
         preview_title.setStyleSheet('font-weight:bold; color:#ddd;')
         right.addWidget(preview_title)
-        self.preview = MjpegPreview(self)
+        self.preview = AviPreview(self)
         right.addWidget(self.preview, 1)
         root.addLayout(right, 2)
 
@@ -249,7 +258,12 @@ class AnimTab(QWidget):
         for i in range(self.video_row.count()):
             self.video_row.itemAt(i).widget().setVisible(video_mode)
         self.crop_selector.setVisible(video_mode)
-        # 图片序列模式无 crop，但保留界面（忽略 crop）
+        # 图片序列走 -c:v copy 无损封装，不重编码 → q:v / 裁切 / 时间段都不起作用
+        for w in (self.q_spin, self.start_spin, self.dur_spin):
+            w.setEnabled(video_mode)
+        self.q_spin.setToolTip(
+            self._Q_TIP if video_mode
+            else '图片序列为无损封装（不重编码），质量参数不起作用')
 
     # ---- 选择 ----
     def _pick_video(self):
@@ -275,32 +289,63 @@ class AnimTab(QWidget):
         if not ffmpeg_tool.find_ffmpeg():
             self.src_info.setText(info + '  （⚠️ ffmpeg 未找到，无法抽帧）')
             return
-        # 后台抽首帧显示到框选区
-        self.status_lbl.setText('加载首帧…')
-        t = threading.Thread(target=self._load_first_frame, args=(path,), daemon=True)
+        self._request_crop_frame(ts=self.start_spin.value(), keep_box=False)
+
+    def _on_start_changed(self, _value: float):
+        """「开始(秒)」变化 → 防抖后把框选画面换到该时刻（保留已框区域）。"""
+        if not self.rb_video.isChecked():
+            return
+        if not os.path.isfile(self.video_edit.text().strip()):
+            return
+        if not ffmpeg_tool.find_ffmpeg():
+            return
+        self._frame_timer.start(300)   # 连续调节时只在停手后抽一帧
+
+    def _reload_crop_frame(self):
+        self._request_crop_frame(ts=self.start_spin.value(), keep_box=True)
+
+    def _request_crop_frame(self, ts: float, keep_box: bool):
+        path = self.video_edit.text().strip()
+        if not os.path.isfile(path):
+            return
+        self._frame_req += 1
+        req = self._frame_req
+        self.status_lbl.setText(f'加载 {ts:.1f}s 处画面…')
+        t = threading.Thread(target=self._load_crop_frame,
+                             args=(path, ts, keep_box, req), daemon=True)
         t.start()
 
-    def _load_first_frame(self, path: str):
+    def _load_crop_frame(self, path: str, ts: float, keep_box: bool, req: int):
         try:
-            tmp = os.path.join(tempfile.gettempdir(), 'epass_firstframe.jpg')
-            ffmpeg_tool.extract_first_frame(path, tmp, ts=0.0)
+            # 每个请求独立临时文件，避免并发抽帧互相覆盖
+            tmp = os.path.join(tempfile.gettempdir(),
+                               f'epass_cropframe_{req}.jpg')
+            ffmpeg_tool.extract_first_frame(path, tmp, ts=ts)
             from core.jpeg import image_path_to_qimage
             qimg = image_path_to_qimage(tmp)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
             if qimg is not None:
-                self.firstFrameReady.emit(qimg)
+                self.firstFrameReady.emit(qimg, keep_box, req)
             else:
-                self.firstFrameError.emit('首帧图片解码失败')
+                self.firstFrameError.emit('画面解码失败')
         except Exception as e:
             self.firstFrameError.emit(str(e))
 
-    def setFirstFrame(self, qimg):
-        p = self._video_probe
-        self.crop_selector.set_frame(qimg, p['width'] or qimg.width(),
-                                     p['height'] or qimg.height())
+    def setFirstFrame(self, qimg, keep_box: bool = False, req: int = 0):
+        # 丢弃过期结果：快速拖动「开始」时 ffmpeg 可能乱序返回
+        if req and req != self._frame_req:
+            return
+        p = self._video_probe or {}
+        self.crop_selector.set_frame(qimg, p.get('width') or qimg.width(),
+                                     p.get('height') or qimg.height(),
+                                     keep_box=keep_box)
         self.status_lbl.setText('')
 
     def setFirstFrameError(self, msg):
-        self.status_lbl.setText(f'首帧加载失败: {msg}')
+        self.status_lbl.setText(f'画面加载失败: {msg}')
 
     def _pick_images_dir(self):
         d = QFileDialog.getExistingDirectory(self, '选择帧目录')
@@ -397,12 +442,14 @@ class AnimTab(QWidget):
         self.gen_btn.setEnabled(True)
         self.progress.setRange(0, 100)
         self.progress.setValue(100)
-        self.status_lbl.setText(
-            f"✅ 生成完成：{stats['frames']} 帧, "
-            f"{stats['total_bytes']/1024:.0f} KB\n{stats['compat']}\n"
-            f"→ {stats['dest']}")
-        # 加载预览
-        self.preview.load(stats['dest'], fps=self.fps_spin.value())
+        msg = (f"✅ 生成完成：{stats['frames']} 帧, "
+               f"{stats['total_bytes']/1024:.0f} KB, 设备按 {stats['device_fps']}fps 播放\n"
+               f"{stats['compat']}\n→ {stats['dest']}")
+        if stats['warnings']:
+            msg += '\n⚠️ ' + '\n⚠️ '.join(stats['warnings'])
+        self.status_lbl.setText(msg)
+        # 加载预览（帧率由容器 avih 决定，与设备一致）
+        self.preview.load(stats['dest'])
 
     def _on_failed(self, msg: str):
         self._busy = False

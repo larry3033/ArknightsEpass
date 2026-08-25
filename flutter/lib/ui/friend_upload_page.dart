@@ -29,7 +29,10 @@ class _FriendUploadPageState extends State<FriendUploadPage> {
       _error = null;
       _done = null;
     });
-    final f = await _picker.pickImage(source: ImageSource.gallery, imageQuality: 100);
+    final f = await _picker.pickImage(
+      source: ImageSource.gallery,
+      imageQuality: 100,
+    );
     if (f == null) return;
     final bytes = await f.readAsBytes();
     final im = decodeImage(bytes);

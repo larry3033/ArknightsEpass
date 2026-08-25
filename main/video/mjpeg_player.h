@@ -26,6 +26,10 @@ typedef struct mjpeg_player mjpeg_player_t;
  *
  * @note 播放器会复制 intro/loop 源结构，并接管其 ctx 的所有权（stop 时 close 释放）。
  *       调用方传入的模板结构体（用 mjpeg_source_*_init 初始化）仅作模板，可复用。
+ *
+ * @note 所有权只在返回 ESP_OK 时转移。返回任何错误码时源均未被 close，
+ *       调用方必须自己 close 已初始化的源，否则泄漏 ctx（SD 源含 FILE*）。
+ *       切勿在本函数的失败分支里补 close —— 会与调用方重复释放。
  */
 esp_err_t mjpeg_player_start(mjpeg_player_t **player, lv_display_t *disp,
                              lv_obj_t *scr, mjpeg_source_t *intro,
